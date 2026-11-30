@@ -1,8 +1,13 @@
 """OpenAI-compatible assistant. Model text is never treated as verified evidence."""
+import asyncio
+from functools import lru_cache
 import json
 import re
+import ssl
 from urllib import error, request
+from urllib.parse import urlsplit
 
+import httpx
 from django.conf import settings
 
 from apps.api.schemas import EvidenceStatus, ExpertFinding, ExpertVerdict, IssueEntry
@@ -18,6 +23,7 @@ SYSTEM_PROMPT = (
     "If facts are insufficient, set suggested_hs to null and list missing facts."
 )
 HS_PATTERN = re.compile(r"^[0-9]{10}$")
+_RESPONSE_LIMIT = 65536
 
 
 def _short(value, limit=500):
@@ -39,8 +45,8 @@ def _required_hs(value):
     return parsed
 
 
-def _chat_content(system: str, user: dict, *, max_tokens: int, open_request) -> str:
-    body = json.dumps({
+def _completion_body(system: str, user: dict, *, max_tokens: int) -> bytes:
+    return json.dumps({
         "model": settings.CUSTOMS_AI_MODEL,
         "temperature": 0,
         "max_tokens": max_tokens,
@@ -50,40 +56,87 @@ def _chat_content(system: str, user: dict, *, max_tokens: int, open_request) -> 
             {"role": "user", "content": json.dumps(user, ensure_ascii=False)},
         ],
     }, ensure_ascii=False).encode("utf-8")
-    req = request.Request(
-        f"{settings.CUSTOMS_AI_API_BASE}/chat/completions", data=body,
-        headers={"Authorization": f"Bearer {settings.CUSTOMS_AI_API_KEY}",
-                 "Content-Type": "application/json"}, method="POST",
+
+
+def _status_error(status: int) -> EngineTechnicalError:
+    return EngineTechnicalError(
+        "AI 服务拒绝或未完成请求", code=f"http_{status}",
+        retryable=status in (408, 429) or status >= 500,
     )
-    try:
-        with open_request(req, timeout=settings.CUSTOMS_AI_TIMEOUT_SECONDS) as response:
-            raw = response.read(65537)
-    except (error.URLError, TimeoutError, OSError):
-        raise EngineTechnicalError("AI 服务暂时不可用") from None
-    if len(raw) > 65536:
-        raise EngineTechnicalError("AI 响应超过上限")
+
+
+def _message_content(raw: bytes | bytearray) -> str:
+    if len(raw) > _RESPONSE_LIMIT:
+        raise EngineTechnicalError("AI 响应超过上限", code="response_too_large")
     try:
         content = json.loads(raw)["choices"][0]["message"]["content"]
         if not isinstance(content, str):
             raise ValueError("completion content is not text")
         return content
-    except (KeyError, IndexError, TypeError, ValueError):
-        raise EngineTechnicalError("AI 返回了无效的结构化结果") from None
+    except (KeyError, IndexError, TypeError, ValueError, RecursionError):
+        raise EngineTechnicalError("AI 返回了无效的响应", code="invalid_model_envelope") from None
 
 
-class _NoRedirect(request.HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        return None
+def _chat_content(system: str, user: dict, *, max_tokens: int) -> str:
+    req = request.Request(
+        f"{settings.CUSTOMS_AI_API_BASE}/chat/completions", data=_completion_body(system, user, max_tokens=max_tokens),
+        headers={"Authorization": f"Bearer {settings.CUSTOMS_AI_API_KEY}",
+                 "Content-Type": "application/json"}, method="POST",
+    )
+    try:
+        with request.urlopen(req, timeout=settings.CUSTOMS_AI_TIMEOUT_SECONDS) as response:
+            raw = response.read(_RESPONSE_LIMIT + 1)
+    except error.HTTPError as exc:
+        raise _status_error(exc.code) from None
+    except TimeoutError:
+        raise EngineTechnicalError("AI 服务超时", code="timeout") from None
+    except (error.URLError, OSError):
+        raise EngineTechnicalError("AI 服务暂时不可用", code="transport_error") from None
+    return _message_content(raw)
+
+
+@lru_cache(maxsize=1)
+def _tls_context():
+    return ssl.create_default_context()
 
 
 class OpenAICompletionModel:
     """Return raw JSON text for P16/P18's own strict response validators."""
 
     def complete(self, packet: dict) -> str:
-        return _chat_content(
+        body = _completion_body(
             packet["system"], {key: value for key, value in packet.items() if key != "system"},
-            max_tokens=2048, open_request=request.build_opener(_NoRedirect()).open,
+            max_tokens=2048,
         )
+        return asyncio.run(self._complete(body))
+
+    async def _complete(self, body: bytes) -> str:
+        timeout = settings.CUSTOMS_AI_TIMEOUT_SECONDS
+        url = f"{settings.CUSTOMS_AI_API_BASE}/chat/completions"
+        endpoint = urlsplit(url)
+        # Preserve the urllib client's scheme-specific proxy and bypass policy.
+        proxy = None if request.proxy_bypass(endpoint.netloc) else request.getproxies().get(endpoint.scheme)
+        headers = {"Authorization": f"Bearer {settings.CUSTOMS_AI_API_KEY}",
+                   "Content-Type": "application/json", "Accept-Encoding": "identity"}
+        raw = bytearray()
+        try:
+            # Bound the whole request, including a provider that drips bytes
+            # often enough to keep a per-read timeout from expiring.
+            async with asyncio.timeout(timeout), httpx.AsyncClient(
+                timeout=timeout, follow_redirects=False, trust_env=False, proxy=proxy, verify=_tls_context(),
+            ) as client:
+                async with client.stream("POST", url, content=body, headers=headers) as response:
+                    if not response.is_success:
+                        raise _status_error(response.status_code)
+                    async for chunk in response.aiter_bytes(chunk_size=_RESPONSE_LIMIT + 1):
+                        if len(raw) + len(chunk) > _RESPONSE_LIMIT:
+                            raise EngineTechnicalError("AI 响应超过上限", code="response_too_large")
+                        raw.extend(chunk)
+        except (TimeoutError, httpx.TimeoutException):
+            raise EngineTechnicalError("AI 服务超时", code="timeout") from None
+        except httpx.HTTPError:
+            raise EngineTechnicalError("AI 服务暂时不可用", code="transport_error") from None
+        return _message_content(raw)
 
 
 class OpenAICompatibleEngine:
@@ -93,14 +146,14 @@ class OpenAICompatibleEngine:
 
     def _complete(self, kind, facts):
         content = _chat_content(
-            SYSTEM_PROMPT, {"task": kind, "facts": facts}, max_tokens=800, open_request=request.urlopen,
+            SYSTEM_PROMPT, {"task": kind, "facts": facts}, max_tokens=800,
         )
         try:
             result = json.loads(content)
             if not isinstance(result, dict):
                 raise ValueError("response is not an object")
         except ValueError:
-            raise EngineTechnicalError("AI 返回了无效的结构化结果") from None
+            raise EngineTechnicalError("AI 返回了无效的结构化结果", code="invalid_model_json") from None
         return result
 
     def recommend(self, payload):

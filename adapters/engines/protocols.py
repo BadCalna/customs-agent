@@ -163,5 +163,6 @@ def get_engine(*, snapshot: dict | None = None) -> Engine:
     if settings.ENGINE_MODE == "skill_openai":
         from .skill_openai import SkillOpenAIEngine
 
-        return SkillOpenAIEngine(reference_identity=snapshot["reference"] if snapshot is not None else None)
+        identity = (snapshot.get("reference") or {}) if snapshot is not None else None
+        return SkillOpenAIEngine(reference_identity=identity)
     raise RuntimeError(f"未实现的引擎模式：{settings.ENGINE_MODE}")

@@ -1,5 +1,4 @@
 """Workbench composition of P16 and P18 over a published reference bundle."""
-from dataclasses import replace
 from functools import lru_cache
 import hashlib
 from pathlib import Path
@@ -11,7 +10,10 @@ from adapters.sources.regulatory_lookup import RegulatorySource, SourceStoreNotC
 from .expert_check import ExpertCheckEngine, SYSTEM_PROMPT
 from .openai import OpenAICompletionModel
 from .protocols import CompareInput, CompareOutput, ExpertCheckInput, ExpertCheckOutput, RecommendInput, RecommendOutput
-from .reference_bundle import ReferenceBundle, ReferenceBundleConfig, ReferenceBundleError, _RELEASE_ID, _plain_reference_path
+from .reference_bundle import (
+    P23_FILE_MAP, ReferenceBundle, ReferenceBundleConfig, ReferenceBundleError,
+    _RELEASE_ID, _plain_reference_path, _release_path,
+)
 from .skill_precheck import SkillPrecheckAdapter
 
 
@@ -27,12 +29,32 @@ def valid_reference_identity(identity) -> bool:
     )
 
 
+def _file_signature(path: Path) -> tuple | None:
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return None
+    except OSError:
+        raise ReferenceBundleError("参考快照文件状态不可读") from None
+    return (info.st_dev, info.st_ino, info.st_mode, info.st_size,
+            info.st_mtime_ns, info.st_ctime_ns, getattr(info, "st_file_attributes", 0))
+
+
+def _reference_signature(release_dir: Path, history_path: Path) -> tuple:
+    paths = (release_dir / ".current.json", release_dir / "release.json",
+             *(release_dir / file for file in P23_FILE_MAP.values()), history_path)
+    return tuple(_file_signature(path) for path in paths)
+
+
 @lru_cache(maxsize=2)
-def _load_pinned(config: ReferenceBundleConfig, history_fingerprint: str) -> ReferenceBundle:
-    # The cached value has already been checked against both immutable fingerprints.
-    bundle = ReferenceBundle.load(config)
-    if bundle.source_metadata["history"]["fingerprint"] != history_fingerprint:
-        raise ReferenceBundleError("P15 历史参考快照指纹不一致")
+def _load_pinned(release_dir: Path, history_path: Path, signature: tuple) -> ReferenceBundle:
+    # Reuse only a verified load of the same files. Replacing or editing a
+    # published artifact requires revalidation instead of silently serving it.
+    bundle = ReferenceBundle.load(ReferenceBundleConfig(
+        release_dir=release_dir, history_path=history_path, include_commentary=True,
+    ))
+    if _reference_signature(release_dir, history_path) != signature:
+        raise ReferenceBundleError("参考快照在读取时发生变化")
     return bundle
 
 
@@ -44,32 +66,40 @@ def _load_references(identity: dict | None):
     history_file = Path(config.history_path).expanduser().absolute()
     direct_generation = history_file.parent.parent.name == SNAPSHOTS_DIR_NAME
     history_root = history_file.parents[2] if direct_generation else history_file.parent
+    current = False
     if identity is None:
+        release_dir, current = _release_path(config)
         try:
             history_dir = history_file.parent if direct_generation else pin_history_output(history_root)
         except PublishError:
             raise ReferenceBundleError("P15 历史发布指针不可用") from None
         generation = history_dir.name if history_dir != history_root else ""
-        _plain_reference_path(history_dir)
-        bundle = ReferenceBundle.load(replace(config, history_path=history_dir / history_file.name))
-        return bundle, generation
-
-    if not valid_reference_identity(identity):
-        raise ReferenceBundleError("Run 参考快照标识无效")
-    if config.published_dir:
-        release_dir = Path(config.published_dir).expanduser() / "releases" / identity["release_id"]
     else:
-        release_dir = Path(config.release_dir).expanduser()
-        if release_dir.name == "current":
-            release_dir = release_dir.parent / "releases" / identity["release_id"]
-        elif release_dir.name != identity["release_id"]:
-            raise ReferenceBundleError("Run 绑定的 P23 发布版本不可用")
-    generation = identity["history_generation"]
-    history_dir = history_root / SNAPSHOTS_DIR_NAME / generation if generation else history_root
+        if not valid_reference_identity(identity):
+            raise ReferenceBundleError("Run 参考快照标识无效")
+        if config.published_dir:
+            release_dir = Path(config.published_dir).expanduser() / "releases" / identity["release_id"]
+        else:
+            release_dir = Path(config.release_dir).expanduser()
+            if release_dir.name == "current":
+                release_dir = release_dir.parent / "releases" / identity["release_id"]
+            elif release_dir.name != identity["release_id"]:
+                raise ReferenceBundleError("Run 绑定的 P23 发布版本不可用")
+        generation = identity["history_generation"]
+        history_dir = history_root / SNAPSHOTS_DIR_NAME / generation if generation else history_root
+    _plain_reference_path(release_dir)
     _plain_reference_path(history_dir)
-    pinned = replace(config, release_dir=release_dir, published_dir=None,
-                     expected_fingerprint=identity["release_fingerprint"], history_path=history_dir / history_file.name)
-    return _load_pinned(pinned, identity["history_fingerprint"]), generation
+    release_dir = release_dir.absolute()
+    history_path = history_dir / history_file.name
+    if current and not (release_dir / ".current.json").is_file():
+        raise ReferenceBundleError("当前 P23 发布缺少指针元数据")
+    bundle = _load_pinned(release_dir, history_path, _reference_signature(release_dir, history_path))
+    if identity is not None and (
+        bundle.fingerprint != identity["release_fingerprint"]
+        or bundle.source_metadata["history"]["fingerprint"] != identity["history_fingerprint"]
+    ):
+        raise ReferenceBundleError("Run 绑定的参考快照指纹不一致")
+    return bundle, generation
 
 
 class _UnavailableRegulatoryStore:
@@ -78,7 +108,7 @@ class _UnavailableRegulatoryStore:
 
 
 class SkillOpenAIEngine:
-    engine_version = "skill-openai-1"
+    engine_version = "skill-openai-2"
 
     def __init__(self, *, reference_identity: dict | None = None):
         bundle, generation = _load_references(reference_identity)
@@ -89,7 +119,7 @@ class SkillOpenAIEngine:
             "history_fingerprint": bundle.source_metadata["history"]["fingerprint"],
         }
         model = OpenAICompletionModel()
-        self.precheck = SkillPrecheckAdapter(model=model, reference_bundle=bundle)
+        self.precheck = SkillPrecheckAdapter(model=model, reference_bundle=bundle, workbench_facts=True)
         self.expert = ExpertCheckEngine(
             model=model, hs_source=bundle.hs_source, elements_source=bundle.elements_source,
             tax_source=bundle.tax_source, history_source=bundle.history_source,
@@ -105,10 +135,8 @@ class SkillOpenAIEngine:
     def recommend(self, payload: RecommendInput) -> RecommendOutput:
         if not payload.query_basis:
             payload = payload.model_copy(update={"query_basis": {"tariff_version": self.precheck.bundle.version}})
-        result = self.precheck.recommend(payload)
-        # History details use the workbench's existing internal-only field.
-        result.evidence = [entry for entry in result.evidence if entry.source_type != "history"]
-        return result
+        # The workbench attaches P15 once, after recommendation, in its internal-only field.
+        return self.precheck.recommend(payload, include_history=False)
 
     def compare(self, payload: CompareInput) -> CompareOutput:
         return self.precheck.compare(payload)

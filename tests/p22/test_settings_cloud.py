@@ -136,6 +136,17 @@ class DebugTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
 
 
+class RowConcurrencySettingsTests(unittest.TestCase):
+    def test_validated_worker_pool_limit(self):
+        for value in ("0", "33", "not-a-number"):
+            with self.subTest(value=value):
+                result = run_settings({"CUSTOMS_ROW_CONCURRENCY": value})
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("CUSTOMS_ROW_CONCURRENCY 必须是 1 到 32 的整数", result.stderr)
+        result = run_settings({"CUSTOMS_ROW_CONCURRENCY": "32"})
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+
 class CsrfAndCookieTests(unittest.TestCase):
     def test_csrf_origins_must_be_http_origins(self):
         for origin in ("customs.invalid", "ftp://customs.invalid", "https://user@customs.invalid",

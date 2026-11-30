@@ -8,6 +8,8 @@ from django.db import close_old_connections, connection, transaction
 from django.utils import timezone
 from rq.timeouts import JobTimeoutException
 
+from adapters.engines.mock import EngineTechnicalError
+from adapters.engines.reference_bundle import ReferenceBundleError
 from apps.reviews.models import ImportJob, Task
 from . import services
 from .models import Run, RunAttempt, RunWork
@@ -96,7 +98,12 @@ def _serial_rows(run, token, deadline, item_ids):
 def _parallel_rows(run, token, deadline, item_ids):
     # RQ owns the hard deadline. Stop admitting rows at the pass deadline,
     # but keep the lease while draining in-flight calls or until RQ interrupts.
-    engine = services.row_engine(run)
+    try:
+        engine = services.row_engine(run)
+    except (ReferenceBundleError, EngineTechnicalError):
+        # finish_pass rechecks the frozen engine with the same token. It
+        # releases the lease immediately even if the source recovered in between.
+        return True
     limit = settings.CUSTOMS_ROW_CONCURRENCY
     heartbeat = min(5.0, settings.CUSTOMS_QUEUE_LEASE_SECONDS / 3)
     pool = ThreadPoolExecutor(max_workers=limit)
@@ -110,6 +117,8 @@ def _parallel_rows(run, token, deadline, item_ids):
                 item_id, next_id = next_id, next(item_ids, None)
                 attempt = services.begin_attempt(run.pk, item_id, token)
                 if attempt is None:
+                    if not services.renew_lease(run.pk, token):
+                        return False
                     continue
                 item = attempt.row.item
                 try:

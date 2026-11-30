@@ -8,6 +8,7 @@ import json
 
 from django.conf import settings
 
+from adapters.engines.mock import EngineTechnicalError
 from adapters.engines.protocols import get_engine
 from adapters.engines.reference_bundle import ReferenceBundleError
 
@@ -25,7 +26,7 @@ def current_engine_snapshot(engine=None, *, snapshot=None):
         config.update(api_base=settings.CUSTOMS_AI_API_BASE, model=settings.CUSTOMS_AI_MODEL)
     if mode == "skill_openai":
         reference = {"reference": dict(engine.reference_identity)}
-        config.update(timeout=settings.CUSTOMS_AI_TIMEOUT_SECONDS, **reference)
+        config.update(reference)
     return {
         "engine_mode": mode,
         "result_mode": "mock" if mode == "mock" else "live",
@@ -53,7 +54,7 @@ def engine_matches(run, engine=None):
         return False
     try:
         return snapshot == current_engine_snapshot(engine, snapshot=snapshot)
-    except ReferenceBundleError:
+    except (ReferenceBundleError, EngineTechnicalError):
         return False
 
 

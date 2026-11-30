@@ -5,6 +5,7 @@ hold these locks. Every output is fenced again before publication.
 """
 from copy import deepcopy
 from datetime import timedelta
+import logging
 import uuid
 
 from django.conf import settings
@@ -14,6 +15,7 @@ from django.db.models import Q
 from django.http import Http404
 from django.utils import timezone
 
+from adapters.engines.mock import EngineTechnicalError
 from adapters.engines.protocols import CompareInput, Engine, ExpertCheckInput, RecommendInput, get_engine
 from apps.accounts.errors import ApiError
 from apps.accounts.errors import AuthenticationRequired
@@ -23,6 +25,8 @@ from apps.reviews.services import idempotency
 from . import inline
 from .models import Run, RunAttempt, RunItem, RunWork
 from .engine_config import engine_matches, result_matches, result_metadata, rows_match
+
+logger = logging.getLogger(__name__)
 
 
 def _eligible(run, task):
@@ -296,7 +300,7 @@ def _payload(run, item):
 def row_engine(run) -> Engine:
     engine = get_engine(snapshot=run.engine_snapshot) if settings.ENGINE_MODE == "skill_openai" else get_engine()
     if not engine_matches(run, engine):
-        raise RuntimeError("Run 引擎配置已变化，必须发起完整新轮")
+        raise EngineTechnicalError("Run 引擎配置已变化，必须发起完整新轮", code="engine_configuration_changed")
     return engine
 
 
@@ -365,11 +369,18 @@ def finish_attempt(attempt_id, token, output=None, error=None):
         return False
     attempt.finished_at = timezone.now()
     if error is not None:
-        attempt.status, attempt.error_code = "failed", type(error).__name__[:100]
-        row.status = "queued" if attempt.number < settings.CUSTOMS_ROW_MAX_ATTEMPTS else "failed"
+        engine_error = error if isinstance(error, EngineTechnicalError) else None
+        code = (engine_error.code if engine_error else None) or type(error).__name__
+        attempt.status, attempt.error_code = "failed", code[:100]
+        retry = (engine_error is None or engine_error.retryable) and attempt.number < settings.CUSTOMS_ROW_MAX_ATTEMPTS
+        row.status = "queued" if retry else "failed"
         row.error_message = f"技术执行失败（{attempt.error_code}），已尝试 {attempt.number} 次"
         row.result = {"attempts": attempt.number, "issues": [], "evidence": [],
                       **result_metadata(run)}
+        if engine_error:
+            elapsed_ms = int((attempt.finished_at - attempt.started_at).total_seconds() * 1000)
+            logger.warning("行级引擎执行失败 run_id=%s attempt_id=%s error_code=%s elapsed_ms=%d retry=%s",
+                           run.pk, attempt.pk, attempt.error_code, elapsed_ms, retry)
     else:
         attempt.status, attempt.result = "succeeded", deepcopy(output)
         row.status, row.error_message = "succeeded", ""

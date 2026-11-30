@@ -6,6 +6,8 @@ from unittest.mock import patch
 from django.test import TestCase, override_settings
 from django.utils import timezone
 
+from adapters.engines.mock import EngineTechnicalError
+from adapters.engines.reference_bundle import ReferenceBundleError
 from apps.accounts.models import Role
 from apps.runs import dispatch, services
 from apps.runs.jobs import perform_work
@@ -95,3 +97,41 @@ class ParallelRowsTests(TestCase):
         perform_work(str(self.run.pk))
         self.run.refresh_from_db()
         self.assertEqual(self.run.status, "succeeded")
+
+    def test_permanent_input_rejection_uses_one_attempt(self):
+        evaluate = services.evaluate_payload
+
+        def fail_one(engine, payload, original_hs):
+            if payload.name == "合成商品0":
+                raise EngineTechnicalError("合成输入拒绝", code="input_rejected", retryable=False)
+            return evaluate(engine, payload, original_hs)
+
+        with self.assertLogs("apps.runs.services", level="WARNING") as logs, \
+             patch.object(services, "evaluate_payload", side_effect=fail_one):
+            perform_work(str(self.run.pk))
+        rejected = self.run.items.get(item=self.items[0])
+        self.assertEqual(rejected.status, "failed")
+        self.assertEqual(rejected.attempt_records.get().error_code, "input_rejected")
+        self.assertIn("error_code=input_rejected", logs.output[0])
+        self.assertNotIn("合成输入拒绝", logs.output[0])
+        self.assertEqual(self.run.items.filter(status="succeeded").count(), 3)
+
+    def test_engine_initialization_failure_releases_lease(self):
+        with patch.object(services, "row_engine", side_effect=ReferenceBundleError("synthetic interruption")):
+            perform_work(str(self.run.pk))
+        work = RunWork.objects.get(run=self.run)
+        self.assertEqual(work.state, "pending")
+        self.assertIsNone(work.token)
+        self.assertIsNone(work.lease_until)
+
+    def test_lease_loss_during_admission_stops_scan(self):
+        begin = services.begin_attempt
+
+        def expire_before_begin(*args):
+            RunWork.objects.filter(run=self.run).update(lease_until=timezone.now() - timedelta(seconds=1))
+            return begin(*args)
+
+        with patch.object(services, "begin_attempt", side_effect=expire_before_begin) as attempts:
+            perform_work(str(self.run.pk))
+        attempts.assert_called_once()
+        self.assertEqual(self.run.items.filter(status="queued").count(), 4)

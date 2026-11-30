@@ -1323,11 +1323,20 @@ class ExpertCheckEngine:
         }
         try:
             raw = self.model.complete(deepcopy(request))
-            return _strict_model_json(raw), False
+        except EngineTechnicalError as exc:
+            if self.raise_model_errors:
+                raise EngineTechnicalError("专家核查模型调用失败或响应无效",
+                                           code=exc.code, retryable=exc.retryable) from None
         except Exception:
             if self.raise_model_errors:
-                raise EngineTechnicalError("专家核查模型调用失败或响应无效") from None
-            return None, True
+                raise EngineTechnicalError("专家核查模型调用失败", code="model_call_failed") from None
+        else:
+            try:
+                return _strict_model_json(raw), False
+            except (TypeError, ValueError, RecursionError):
+                if self.raise_model_errors:
+                    raise EngineTechnicalError("专家核查模型响应不符合 JSON 契约", code="invalid_model_json") from None
+        return None, True
 
     def assemble(
         self,
