@@ -156,6 +156,21 @@ docker compose -f deploy/docker-compose.yml --env-file deploy/.env logs migrate 
 
 ---
 
+### 工作台组合引擎
+
+在隔离的测试部署中设置 `CUSTOMS_ENGINE_MODE=skill_openai`，沿用既有 `CUSTOMS_AI_*` 配置。将 P23 已发布目录（含 `current` 和 `releases/`）及 P15 发布目录放入专用挂载，保留发布指针和历史版本。按 `deploy/.env.example` 填写主机目录和容器内路径。P23 发布需要含税则、申报要素、退税、品目注释。
+
+```bash
+docker compose --env-file deploy/.env -f deploy/docker-compose.yml -f deploy/docker-compose.skill-engine.yml config --quiet
+docker compose --env-file deploy/.env -f deploy/docker-compose.yml -f deploy/docker-compose.skill-engine.yml up -d --build
+```
+
+测试部署启动后，上传 50～60 行合成表。用业务员账号查看预审结果和补料清单，检查缺少关键事实的行是否保留空建议编码并标明缺项。提交后用专家账号核对提交码和证据来源。用 `CUSTOMS_ROW_CONCURRENCY=5` 到 `8` 记录从上传到预审完成的耗时和重试次数，并观察一次 worker 中断恢复。
+
+首次使用一组发布文件时会完整校验，后续复用该进程中已校验的快照。发布切换后，新任务绑定新版本，旧任务继续引用原发布目录。更换引擎或提示词版本时，按 Run 的版本一致性检查处理在途任务。
+
+`CUSTOMS_AI_TIMEOUT_SECONDS` 限制组合引擎单次请求的总时间，包含连接与响应读取。租约失效后，在途 HTTP 调用可能继续到这个上限，结果写回受原租约拦截。联调时可按 `run_id` 和 `attempt_id` 查找 worker 错误码，如 `http_429`、`timeout` 或 `invalid_model_json`。
+
 ## 5. 启动后检查（逐条做，别跳）
 
 ```bash

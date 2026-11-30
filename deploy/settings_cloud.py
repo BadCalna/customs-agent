@@ -56,9 +56,9 @@ def _csv(name: str) -> list[str]:
 DEBUG = _flag("CUSTOMS_DEBUG", False)
 CUSTOMS_PRODUCTION = _flag("CUSTOMS_PRODUCTION", False)
 if CUSTOMS_PRODUCTION:
-    if DEBUG or ENGINE_MODE != "openai" or EXECUTOR_MODE != "rq" or PAGE_DATA_MODE != "live":
+    if DEBUG or ENGINE_MODE not in ("openai", "skill_openai") or EXECUTOR_MODE != "rq" or PAGE_DATA_MODE != "live":
         raise ImproperlyConfigured(
-            "CUSTOMS_PRODUCTION=1 需要 CUSTOMS_DEBUG=0、CUSTOMS_ENGINE_MODE=openai、"
+            "CUSTOMS_PRODUCTION=1 需要 CUSTOMS_DEBUG=0、CUSTOMS_ENGINE_MODE=openai 或 skill_openai、"
             "CUSTOMS_EXECUTOR_MODE=rq 和 CUSTOMS_PAGE_MODE=live"
         )
     if not _flag("CUSTOMS_HTTPS", False):

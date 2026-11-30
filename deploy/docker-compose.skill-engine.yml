@@ -1,0 +1,22 @@
+# 与 docker-compose.yml 一起使用。Web、worker 和 dispatcher 共享只读发布快照。
+x-reference: &reference
+  type: bind
+  source: ${CUSTOMS_REFERENCE_HOST_DIR:?请设置已发布参考资料的主机目录}
+  target: /srv/customs-reference
+  read_only: true
+  bind:
+    create_host_path: false
+
+services:
+  migrate:
+    volumes:
+      - *reference
+  app:
+    volumes:
+      - *reference
+  worker:
+    volumes:
+      - *reference
+  dispatcher:
+    volumes:
+      - *reference

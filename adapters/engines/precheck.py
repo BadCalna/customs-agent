@@ -27,7 +27,7 @@ import re
 from copy import deepcopy
 from typing import Annotated, Literal, Protocol
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from apps.api.schemas import EvidenceEntry, EvidenceStatus, IssueEntry, ResultMode
 from adapters.sources.declaration_elements import (
@@ -159,9 +159,9 @@ def _strict_json(raw):
         elif type(raw) is not dict:
             raise ValueError("response type")
         return ModelRecommendation.model_validate(raw)
-    except (ValueError, TypeError, ValidationError):
+    except (ValueError, TypeError, RecursionError):
         # Never chain validation errors: they embed model response/possible secrets.
-        raise EngineTechnicalError("预审模型响应不符合严格JSON契约") from None
+        raise EngineTechnicalError("预审模型响应不符合严格JSON契约", code="invalid_model_json") from None
 
 
 def _note_effective(note, basis):

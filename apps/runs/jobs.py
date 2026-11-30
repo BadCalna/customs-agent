@@ -1,11 +1,15 @@
 """RQ entry point: only a server-generated run identifier enters the broker."""
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from datetime import timedelta
 from time import monotonic
 
 from django.conf import settings
 from django.db import close_old_connections, connection, transaction
 from django.utils import timezone
+from rq.timeouts import JobTimeoutException
 
+from adapters.engines.mock import EngineTechnicalError
+from adapters.engines.reference_bundle import ReferenceBundleError
 from apps.reviews.models import ImportJob, Task
 from . import services
 from .models import Run, RunAttempt, RunWork
@@ -60,28 +64,92 @@ def perform_work(run_id):
         with transaction.atomic():
             Task.objects.select_for_update().get(pk=run.task_id)
             services.register_run(run)
-        for item_id in run.items.order_by("item__source_row").values_list("item_id", flat=True):
-            if monotonic() >= deadline:
-                break
-            if not services.renew_lease(run_id, token):
-                break
-            attempt = services.begin_attempt(run_id, item_id, token)
-            if attempt is None:
-                continue
-            try:
-                output = services.evaluate_row(run, attempt.row.item)
-            except Exception as exc:
-                from rq.timeouts import JobTimeoutException
-                if isinstance(exc, JobTimeoutException):
-                    raise
-                services.finish_attempt(attempt.pk, token, error=exc)
-            else:
-                services.finish_attempt(attempt.pk, token, output=output)
-            services.renew_lease(run_id, token)
-        services.finish_pass(run_id, token)
+        item_ids = run.items.filter(status="queued").order_by("item__source_row").values_list("item_id", flat=True)
+        # The composite's adapters handle provider exceptions internally.
+        # Keep RQ's hard timeout on the coordinator even with one model slot.
+        if settings.CUSTOMS_ROW_CONCURRENCY == 1 and run.engine_snapshot.get("engine_mode") != "skill_openai":
+            _serial_rows(run, token, deadline, item_ids)
+            services.finish_pass(run_id, token)
+        elif _parallel_rows(run, token, deadline, iter(item_ids)):
+            services.finish_pass(run_id, token)
     finally:
         if not connection.in_atomic_block:
             close_old_connections()
+
+
+def _serial_rows(run, token, deadline, item_ids):
+    for item_id in item_ids:
+        if monotonic() >= deadline or not services.renew_lease(run.pk, token):
+            break
+        attempt = services.begin_attempt(run.pk, item_id, token)
+        if attempt is None:
+            continue
+        try:
+            output = services.evaluate_row(run, attempt.row.item)
+        except JobTimeoutException:
+            raise
+        except Exception as exc:
+            services.finish_attempt(attempt.pk, token, error=exc)
+        else:
+            services.finish_attempt(attempt.pk, token, output=output)
+        services.renew_lease(run.pk, token)
+
+
+def _parallel_rows(run, token, deadline, item_ids):
+    # RQ owns the hard deadline. Stop admitting rows at the pass deadline,
+    # but keep the lease while draining in-flight calls or until RQ interrupts.
+    try:
+        engine = services.row_engine(run)
+    except (ReferenceBundleError, EngineTechnicalError):
+        # finish_pass rechecks the frozen engine with the same token. It
+        # releases the lease immediately even if the source recovered in between.
+        return True
+    limit = settings.CUSTOMS_ROW_CONCURRENCY
+    heartbeat = min(5.0, settings.CUSTOMS_QUEUE_LEASE_SECONDS / 3)
+    pool = ThreadPoolExecutor(max_workers=limit)
+    pending = {}
+    next_id = next(item_ids, None)
+    try:
+        while pending or next_id is not None:
+            if not services.renew_lease(run.pk, token):
+                return False
+            while next_id is not None and len(pending) < limit and monotonic() < deadline:
+                item_id, next_id = next_id, next(item_ids, None)
+                attempt = services.begin_attempt(run.pk, item_id, token)
+                if attempt is None:
+                    if not services.renew_lease(run.pk, token):
+                        return False
+                    continue
+                item = attempt.row.item
+                try:
+                    payload = services._payload(run, item)
+                except JobTimeoutException:
+                    raise
+                except Exception as exc:
+                    if not services.finish_attempt(attempt.pk, token, error=exc):
+                        return False
+                else:
+                    pending[pool.submit(services.evaluate_payload, engine, payload, item.supplier_hs_raw)] = attempt
+            if not pending:
+                break
+            done, _ = wait(pending, timeout=heartbeat, return_when=FIRST_COMPLETED)
+            for future in done:
+                attempt = pending.pop(future)
+                try:
+                    output = future.result()
+                    services.attach_history(run, attempt.row.item, engine, output)
+                except JobTimeoutException:
+                    raise
+                except Exception as exc:
+                    written = services.finish_attempt(attempt.pk, token, error=exc)
+                else:
+                    written = services.finish_attempt(attempt.pk, token, output=output)
+                if not written:
+                    return False
+        return True
+    finally:
+        # No pool task writes to the database, including a call returning after fencing.
+        pool.shutdown(wait=False, cancel_futures=True)
 
 
 @transaction.atomic

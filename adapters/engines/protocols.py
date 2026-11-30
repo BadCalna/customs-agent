@@ -147,7 +147,7 @@ class Engine(Protocol):
     def expert_check(self, payload: ExpertCheckInput) -> ExpertCheckOutput: ...
 
 
-def get_engine() -> Engine:
+def get_engine(*, snapshot: dict | None = None) -> Engine:
     """按配置返回引擎实例；未实现的模式在启动期就被 settings 拒绝。"""
 
     from django.conf import settings
@@ -160,4 +160,9 @@ def get_engine() -> Engine:
         from .openai import OpenAICompatibleEngine
 
         return OpenAICompatibleEngine()
+    if settings.ENGINE_MODE == "skill_openai":
+        from .skill_openai import SkillOpenAIEngine
+
+        identity = (snapshot.get("reference") or {}) if snapshot is not None else None
+        return SkillOpenAIEngine(reference_identity=identity)
     raise RuntimeError(f"未实现的引擎模式：{settings.ENGINE_MODE}")

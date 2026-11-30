@@ -23,7 +23,7 @@ from adapters.engines.protocols import (
 )
 from apps.api.schemas import ResultMode
 from apps.reviews.models import Item, Submission, Task
-from apps.reviews.services.history_reference import precheck_history_reference, precheck_history_source
+from apps.reviews.services.history_reference import precheck_history_reference, precheck_history_source, search_item_history
 
 from .models import Run, RunItem
 from .engine_config import engine_matches, result_metadata, rows_match
@@ -143,6 +143,12 @@ def _inline_consistent(run):
     return False
 
 
+def _row_history_reference(run, item, engine, *, source=None):
+    if run.engine_snapshot.get("engine_mode") == "skill_openai":
+        return search_item_history(item, source=engine.history_source)
+    return precheck_history_reference(item, source=source)
+
+
 def _finish_run(run):
     if not _inline_consistent(run):
         return run
@@ -158,7 +164,6 @@ def execute_precheck(version, scenarios: dict[str, str] | None = None, triggered
     """对指定版本的全部商品执行一次 mock 预审，旧执行转为历史。"""
 
     scenarios = scenarios or {}
-    engine = get_engine()
     if run is None:
         run = _start_run(version.task, version, Run.Kind.PRECHECK, triggered_by=triggered_by)
     else:
@@ -172,7 +177,9 @@ def execute_precheck(version, scenarios: dict[str, str] | None = None, triggered
         run.status, run.is_current, run.started_at = Run.Status.RUNNING, True, timezone.now()
         run.finished_at = None
         run.save(update_fields=["status", "is_current", "started_at", "finished_at"])
-    history_source = precheck_history_source()
+    skill_mode = run.engine_snapshot.get("engine_mode") == "skill_openai"
+    engine = get_engine(snapshot=run.engine_snapshot) if skill_mode else get_engine()
+    history_source = None if skill_mode else precheck_history_source()
     for item in Item.objects.filter(version=version).order_by("source_sheet", "source_row"):
         if not _inline_consistent(run):
             return run
@@ -223,7 +230,7 @@ def execute_precheck(version, scenarios: dict[str, str] | None = None, triggered
         if recommend_input.context.mock_scenario:
             row.result["mock_scenario"] = scenario
         # 历史源仅追加参考证据；不进独立推荐输入，也不回写建议HS或比较结论。
-        history_reference = precheck_history_reference(item, source=history_source)
+        history_reference = _row_history_reference(run, item, engine, source=history_source)
         if history_reference is not None:
             # 历史参考只持久化给内部审计；不追加到通用 evidence，避免供应商
             # 通过 item/run 只读序列化看到跨供应商合同/报关来源。
@@ -271,7 +278,6 @@ def execute_expert_check(submission, scenarios: dict[str, str] | None = None, tr
     """
 
     scenarios = scenarios or {}
-    engine = get_engine()
     if run is None:
         run = _start_run(
             submission.task, submission.version, Run.Kind.EXPERT_CHECK,
@@ -284,6 +290,7 @@ def execute_expert_check(submission, scenarios: dict[str, str] | None = None, tr
         if claimed is None:
             return run  # 已置 superseded，本轮不写任何行结果
         run = claimed
+    engine = get_engine(snapshot=run.engine_snapshot) if run.engine_snapshot.get("engine_mode") == "skill_openai" else get_engine()
     for line in submission.items.select_related("item"):
         item = line.item
         if not _inline_consistent(run):

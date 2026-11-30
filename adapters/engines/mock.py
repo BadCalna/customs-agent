@@ -53,6 +53,11 @@ SCENARIOS = (
 class EngineTechnicalError(RuntimeError):
     """技术失败：模型超时、限流、来源故障等。与业务缺事实分开记录。"""
 
+    def __init__(self, message: str = "", *, code: str | None = None, retryable: bool = True):
+        super().__init__(message)
+        self.code = code
+        self.retryable = retryable
+
 
 def _synthetic_evidence(status: EvidenceStatus, note: str) -> EvidenceEntry:
     return EvidenceEntry(

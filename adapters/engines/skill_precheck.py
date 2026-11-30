@@ -19,9 +19,10 @@ import json
 import re
 import unicodedata
 from copy import deepcopy
+from functools import lru_cache
 from pathlib import Path
 
-from apps.api.schemas import EvidenceEntry, EvidenceStatus
+from apps.api.schemas import EvidenceEntry, EvidenceStatus, IssueEntry
 from adapters.sources.declaration_elements import DeclarationElementsResult, ElementQuery, Sufficiency
 from adapters.sources.history_search import HistoryQuery, HistorySearchResult
 from adapters.sources.hs_lookup import HsLookupResult, HsQuery, QueryBasis, _parse_date
@@ -36,15 +37,29 @@ from .reference_bundle import ReferenceBundle
 
 ENGINE_VERSION = "skill-precheck-injected-0.1"
 PACKET_VERSION = "p16.skill-precheck.1"
-DEFAULT_SKILL_PATH = Path(__file__).resolve().parents[2] / "docs/skills/steel-hs-declaration/SKILL.md"
+DEFAULT_SKILL_PATH = Path(__file__).resolve().parent / "skills/steel-hs-declaration/SKILL.md"
 _PROMPT_PATH = Path(__file__).resolve().parent / "prompts/precheck/skill_adapter.md"
+_MISSING_FACT_LABELS = {
+    "name": "品名", "material": "材质", "usage": "用途", "model": "型号",
+    "process": "工艺", "composition": "成分", "function": "功能",
+    "specification": "规格", "images": "商品图片",
+}
 _FACT_CODE = re.compile(r"(?<![0-9])[0-9](?:[\s.\-]*[0-9]){9,12}(?![0-9])")
+_LABELED_HS = re.compile(
+    rf"(?:supplier[_ -]?hs(?:[_ -]?raw)?|原\s*(?:HS|编码)|供应商\s*(?:HS|编码)|海关编码)\s*[:=：]\s*"
+    rf"(?:[0-9]{{8}}(?![.\-]*[0-9])|{_FACT_CODE.pattern}|无(?=\Z|[\s,，;；、。.!?！？)）]))",
+    re.IGNORECASE,
+)
 _PRIVATE_KEY = re.compile(r"(?:secret|password|token|api.?key|supplier.*hs|原码|原编码|海关编码|(?:^|_)id$|input_hash)", re.I)
-# Conservative fact-only guard: never try to distinguish a filesystem path from
-# a slash-delimited product string. Reject separators (including common Unicode
-# variants), so POSIX roots, drive paths, UNC paths and URLs cannot enter facts.
-# Source excerpts are checked separately and may legitimately contain slashes.
+# Standalone precheck rejects all path separators, including Unicode variants.
 _FACT_PATH_SEPARATOR = re.compile(r"[\\/／＼∕⁄]")
+# Workbench specifications can contain units, material names and qualifiers.
+# Only consume slashes inside recognized fragments, leaving paths for the guard.
+_SPEC_PART = re.compile(r"[A-Za-zΦφØø⌀.-]*\d[\w.-]*|[A-Z]{1,12}|[\u3400-\u9fff][\w.-]*|m[²³]")
+_SPEC_TERMS = frozenset("kg mg g t mm cm m s min h l rpm w kw pc pcs box steel brass on off".split())
+_SPEC_SEGMENT = r"[\w.⌀-]+(?:\([\w \t.-]+\))?"
+_SLASH_FRAGMENT = re.compile(rf"(?<![\w./⌀])(?<!\b[A-Za-z]:){_SPEC_SEGMENT}(?:[ \t]*/[ \t]*{_SPEC_SEGMENT})+")
+_SPEC_PUNCTUATION = str.maketrans("／∕⁄（）", "///()")
 
 
 def _safe_fact_text(value, hidden):
@@ -52,6 +67,22 @@ def _safe_fact_text(value, hidden):
     if _FACT_PATH_SEPARATOR.search(text):
         raise ValueError("path-like fact")
     return text
+
+
+def _workbench_fact_text(value: str, hidden: tuple[str, ...]) -> str:
+    text = _safe_text(_LABELED_HS.sub("（原编码已隐去）", value), hidden)
+
+    def strip_spec(match: re.Match[str]) -> str:
+        fragment = match.group()
+        for segment in fragment.split("/"):
+            token = segment.strip().partition("(")[0]
+            if not (_SPEC_PART.fullmatch(token) or token.casefold() in _SPEC_TERMS):
+                return fragment
+        return ""
+
+    if _FACT_PATH_SEPARATOR.search(_SLASH_FRAGMENT.sub(strip_spec, text.translate(_SPEC_PUNCTUATION))):
+        raise ValueError("path-like fact")
+    return _FACT_CODE.sub("（数字编号已隐去）", text)
 
 
 def _hash(value: str) -> str:
@@ -132,6 +163,19 @@ def _load_skill(path: Path) -> dict:
         raise EngineTechnicalError("预审Skill读取或阶段规则校验失败") from None
 
 
+@lru_cache(maxsize=1)
+def _default_skill():
+    return _load_skill(DEFAULT_SKILL_PATH)
+
+
+@lru_cache(maxsize=1)
+def _default_prompt():
+    try:
+        return _PROMPT_PATH.read_text(encoding="utf-8")
+    except (OSError, UnicodeError):
+        raise EngineTechnicalError("预审提示词读取失败") from None
+
+
 class SkillPrecheckAdapter(PrecheckEngine):
     """Standalone adapter; inherited compare/run_precheck do not feed originals back.
 
@@ -145,7 +189,8 @@ class SkillPrecheckAdapter(PrecheckEngine):
     rules_version = "skill-precheck-text-1"
 
     def __init__(self, *, model, reference_bundle: ReferenceBundle,
-                 commentary_source: CommentaryReferenceSource | None = None, skill_path=None):
+                 commentary_source: CommentaryReferenceSource | None = None, skill_path=None,
+                 workbench_facts: bool = False):
         if not isinstance(reference_bundle, ReferenceBundle):
             raise EngineTechnicalError("预审需要显式ReferenceBundle")
         if commentary_source is not None and not isinstance(commentary_source, CommentaryReferenceSource):
@@ -155,14 +200,12 @@ class SkillPrecheckAdapter(PrecheckEngine):
         self.hs_source = reference_bundle.hs_source
         self.elements_source = reference_bundle.elements_source
         self.history_source = reference_bundle.history_source
+        self.workbench_facts = workbench_facts
         self.commentary_source = commentary_source
         if self.commentary_source is None and reference_bundle.commentary_source is not None:
             self.commentary_source = CommentaryReferenceSource(source=reference_bundle.commentary_source)
-        self.skill = _load_skill(Path(skill_path) if skill_path is not None else DEFAULT_SKILL_PATH)
-        try:
-            self._prompt = _PROMPT_PATH.read_text(encoding="utf-8")
-        except Exception:
-            raise EngineTechnicalError("预审提示词读取失败") from None
+        self.skill = _load_skill(Path(skill_path)) if skill_path is not None else _default_skill().copy()
+        self._prompt = _default_prompt()
 
     def _input(self, payload):
         try:
@@ -174,9 +217,10 @@ class SkillPrecheckAdapter(PrecheckEngine):
                 hidden.extend(v for k, v in mapping.items()
                               if _PRIVATE_KEY.search(k) and isinstance(v, str) and v)
             hidden = tuple(hidden)
-            attributes = {k: _safe_fact_text(v, hidden) for k, v in snapshot.attributes.items() if k in FACT_FIELDS}
-            facts = {"name": _safe_fact_text(snapshot.name, hidden), "attributes": attributes,
-                     "elements_text": _safe_fact_text(snapshot.elements_text, hidden),
+            fact_text = _workbench_fact_text if self.workbench_facts else _safe_fact_text
+            attributes = {k: fact_text(v, hidden) for k, v in snapshot.attributes.items() if k in FACT_FIELDS}
+            facts = {"name": fact_text(snapshot.name, hidden), "attributes": attributes,
+                     "elements_text": fact_text(snapshot.elements_text, hidden),
                      "images": "not_connected", "anchoring_risk": ANCHORING_NOTICE}
             if any(_FACT_CODE.search(v) for v in (facts["name"], facts["elements_text"], *attributes.values())):
                 raise ValueError("code in facts")
@@ -188,7 +232,8 @@ class SkillPrecheckAdapter(PrecheckEngine):
                 raise ValueError("non-basis content")
             return snapshot, facts, basis, hidden
         except Exception:
-            raise EngineTechnicalError("预审输入包含不允许的敏感内容或契约无效") from None
+            raise EngineTechnicalError("预审输入包含不允许的敏感内容或契约无效",
+                                       code="input_rejected", retryable=False) from None
 
     def _check_text(self, value, hidden):
         # Inspect every selected provenance/text field, not arbitrary full source
@@ -443,25 +488,28 @@ class SkillPrecheckAdapter(PrecheckEngine):
         except Exception:
             raise EngineTechnicalError("预审参考输入装配失败") from None
 
-    def recommend(self, payload: RecommendInput) -> RecommendOutput:
+    def recommend(self, payload: RecommendInput, *, include_history: bool = True) -> RecommendOutput:
         snapshot, _, _, _ = self._input(payload)
         request = self.build_request(snapshot)
         try:
             raw = self.model.complete(deepcopy(request))
+        except EngineTechnicalError as exc:
+            raise EngineTechnicalError("预审模型调用失败", code=exc.code, retryable=exc.retryable) from None
         except Exception:
-            raise EngineTechnicalError("预审模型调用失败") from None
+            raise EngineTechnicalError("预审模型调用失败", code="model_call_failed") from None
         answer = _strict_json(raw)
+        suggested_hs = answer.suggested_hs
         index = {e["evidence_id"]: e for e in request["reference_packet"]["evidence_index"]}
         for candidate in answer.candidates:
             if any(ref not in index for ref in candidate.evidence_ids):
-                raise EngineTechnicalError("模型引用了未知归类材料")
+                raise EngineTechnicalError("模型引用了未知归类材料", code="invalid_model_json")
         _, facts, basis, hidden = self._input(snapshot)
         gaps = [_issue("IMAGES_NOT_CONNECTED", "图像未接入，本次仅使用文本事实", field="images"),
                 _issue("EXPERT_REVIEW_NOT_EXECUTED", "专家审核未执行；AI辅助结果待人工审核"),
                 _issue("TAX_REGULATORY_NOT_CHECKED", "退税及监管核验未接入本适配器，不得视为已核")]
         evidence, statuses = [], []
         packet = request["reference_packet"]
-        history, history_entries = self._history(facts)
+        history, history_entries = self._history(facts) if include_history else ({"status": "deferred"}, [])
         try:
             self._check_text({"history": history, "evidence": history_entries}, hidden)
         except Exception:
@@ -482,7 +530,7 @@ class SkillPrecheckAdapter(PrecheckEngine):
                     gaps.append(_issue(prefix + "_BASIS_PENDING", "目录召回编码或要素的版本/资料待核"))
         for record in history.get("records", []):
             gaps.append(_issue("HISTORY_CROSSCHECK_PENDING",
-                               "独立判断后取得历史参考；编码" + ("相同" if record["historical_hs"] == answer.suggested_hs else "不同或未定码")
+                               "独立判断后取得历史参考；编码" + ("相同" if record["historical_hs"] == suggested_hs else "不同或未定码")
                                + "不证明当前归类正确；差异字段：" + ("、".join(record["diff_keys"]) or "未列差异")
                                + "；关键属性冲突：" + ("有" if record["key_attribute_conflict"] else "未标记")
                                + "；未核字段：" + ("、".join(record["unverified_keys"]) or "未列")
@@ -534,15 +582,17 @@ class SkillPrecheckAdapter(PrecheckEngine):
             candidates.append(Candidate(hs=candidate.hs, reason="文本独立候选；P14后验核验与归类待核事项另列", confidence=None))
         if not candidates:
             gaps.append(_issue("NO_INDEPENDENT_CANDIDATE", "未形成独立候选，需专家核查"))
-        elif answer.suggested_hs is None:
+        elif suggested_hs is None:
             gaps.append(_issue("CANDIDATE_UNDECIDED", "独立候选未确定，需专家核查"))
-        gaps.extend(_issue("MODEL_FACTS_PENDING", "待核事实需人工确认，不自动派发补料", field=f) for f in answer.missing_facts)
+        gaps.extend(IssueEntry(code="MODEL_FACTS_PENDING", field=field, missing=_MISSING_FACT_LABELS[field],
+                               message="待核事实需人工确认", suggested_role="expert")
+                    for field in answer.missing_facts if field != "images" or suggested_hs is None)
         unique = {}
         for entry in evidence:
             if entry.evidence_id in unique and unique[entry.evidence_id] != entry:
                 raise EngineTechnicalError("预审来源证据标识冲突")
             unique[entry.evidence_id] = entry
-        return RecommendOutput(candidates=candidates, suggested_hs=answer.suggested_hs, confidence=None,
+        return RecommendOutput(candidates=candidates, suggested_hs=suggested_hs, confidence=None,
                                confidence_note="未经真实评测与校准，不提供概率。" + ANCHORING_NOTICE,
                                gaps=list({json.dumps(g.model_dump(), sort_keys=True): g for g in gaps}.values()),
                                evidence=list(unique.values()), evidence_status=_worst_status(statuses))

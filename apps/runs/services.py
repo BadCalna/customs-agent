@@ -5,6 +5,7 @@ hold these locks. Every output is fenced again before publication.
 """
 from copy import deepcopy
 from datetime import timedelta
+import logging
 import uuid
 
 from django.conf import settings
@@ -14,7 +15,8 @@ from django.db.models import Q
 from django.http import Http404
 from django.utils import timezone
 
-from adapters.engines.protocols import CompareInput, ExpertCheckInput, get_engine
+from adapters.engines.mock import EngineTechnicalError
+from adapters.engines.protocols import CompareInput, Engine, ExpertCheckInput, RecommendInput, get_engine
 from apps.accounts.errors import ApiError
 from apps.accounts.errors import AuthenticationRequired
 from apps.accounts.permissions import CONFIRM, DECIDE, READ, require_action
@@ -23,6 +25,8 @@ from apps.reviews.services import idempotency
 from . import inline
 from .models import Run, RunAttempt, RunItem, RunWork
 from .engine_config import engine_matches, result_matches, result_metadata, rows_match
+
+logger = logging.getLogger(__name__)
 
 
 def _eligible(run, task):
@@ -293,31 +297,36 @@ def _payload(run, item):
     return payload
 
 
-def evaluate_row(run, item):
-    """Pure engine boundary: call only outside Task/Run DB locks."""
-    engine = get_engine()
+def row_engine(run) -> Engine:
+    engine = get_engine(snapshot=run.engine_snapshot) if settings.ENGINE_MODE == "skill_openai" else get_engine()
     if not engine_matches(run, engine):
-        raise RuntimeError("Run 引擎配置已变化，必须发起完整新轮")
-    payload = _payload(run, item)
+        raise EngineTechnicalError("Run 引擎配置已变化，必须发起完整新轮", code="engine_configuration_changed")
+    return engine
+
+
+def evaluate_row(run, item):
+    """Sequential execution path, with the same payload and result as the pool."""
+    engine = row_engine(run)
+    output = evaluate_payload(engine, _payload(run, item), item.supplier_hs_raw)
+    attach_history(run, item, engine, output)
+    return output
+
+
+def evaluate_payload(engine: Engine, payload: RecommendInput | ExpertCheckInput, supplier_hs_raw: str) -> dict:
+    """Only immutable row facts and engine sources cross into a model thread."""
     metadata = {k: getattr(payload.context, k) for k in ("engine_version", "prompt_version", "rules_version", "input_hash")}
     metadata["result_mode"] = payload.context.result_mode.value
     if payload.context.mock_scenario:
         metadata["mock_scenario"] = payload.context.mock_scenario
-    if run.kind == Run.Kind.PRECHECK:
+    if isinstance(payload, RecommendInput):
         recommendation = engine.recommend(payload)
         comparison = engine.compare(CompareInput(context=payload.context, recommendation=recommendation,
-                                                  supplier_hs_raw=item.supplier_hs_raw))
+                                                  supplier_hs_raw=supplier_hs_raw))
         result = {"candidates": [v.model_dump(mode="json") for v in recommendation.candidates],
             "comparison_reason": comparison.reason, "confidence_note": recommendation.confidence_note,
             "evidence_status": recommendation.evidence_status.value if recommendation.evidence_status else None,
             "evidence": [v.model_dump(mode="json") for v in recommendation.evidence],
             "issues": inline._merge_issues(recommendation.gaps, comparison.issues), **metadata}
-        # Match inline: history is post-recommendation internal reference only,
-        # never recommendation input or supplier-visible generic evidence.
-        history_source = inline.precheck_history_source()
-        history_reference = inline.precheck_history_reference(item, source=history_source)
-        if history_reference is not None:
-            result["history_reference"] = history_reference.model_dump(mode="json")
         return {"suggested_hs": recommendation.suggested_hs, "comparison_status": comparison.comparison_status.value,
                 "confidence": recommendation.confidence, "result": result}
     output = engine.expert_check(payload)
@@ -326,6 +335,15 @@ def evaluate_row(run, item):
                 "evidence_status": output.evidence_status.value if output.evidence_status else None,
                 "evidence": [v.model_dump(mode="json") for v in output.evidence],
                 "issues": [v.model_dump(mode="json") for v in output.issues], **metadata}}
+
+
+def attach_history(run, item, engine, output):
+    if run.kind == Run.Kind.PRECHECK:
+        # Only the coordinator may read ORM-backed history. Its details are
+        # internal and must never enter the model payload or generic evidence.
+        history = inline._row_history_reference(run, item, engine)
+        if history is not None:
+            output["result"]["history_reference"] = history.model_dump(mode="json")
 
 
 @transaction.atomic
@@ -351,11 +369,17 @@ def finish_attempt(attempt_id, token, output=None, error=None):
         return False
     attempt.finished_at = timezone.now()
     if error is not None:
-        attempt.status, attempt.error_code = "failed", type(error).__name__[:100]
-        row.status = "queued" if attempt.number < settings.CUSTOMS_ROW_MAX_ATTEMPTS else "failed"
+        engine_error = error if isinstance(error, EngineTechnicalError) else None
+        code = (engine_error.code if engine_error else None) or type(error).__name__
+        attempt.status, attempt.error_code = "failed", code[:100]
+        retry = (engine_error is None or engine_error.retryable) and attempt.number < settings.CUSTOMS_ROW_MAX_ATTEMPTS
+        row.status = "queued" if retry else "failed"
         row.error_message = f"技术执行失败（{attempt.error_code}），已尝试 {attempt.number} 次"
         row.result = {"attempts": attempt.number, "issues": [], "evidence": [],
                       **result_metadata(run)}
+        elapsed_ms = int((attempt.finished_at - attempt.started_at).total_seconds() * 1000)
+        logger.warning("行级引擎执行失败 run_id=%s attempt_id=%s error_code=%s elapsed_ms=%d retry=%s",
+                       run.pk, attempt.pk, attempt.error_code, elapsed_ms, retry)
     else:
         attempt.status, attempt.result = "succeeded", deepcopy(output)
         row.status, row.error_message = "succeeded", ""
