@@ -133,24 +133,30 @@ class SkillEngineTests(TestCase):
             self.assertEqual(load.call_count, 2)
 
     def test_workbench_product_specs_and_nonblocking_gaps(self):
+        specification = 'DN50/PN16 220V/50Hz 1/2" kg/m³ t/h kW/h pcs/box Steel/Brass On/Off Φ50/Φ60 304（不锈钢）/316L'
+
         def handler(req):
             wire = json.loads(req.content)
             facts = json.loads(wire["messages"][1]["content"])["facts"]
             self.assertEqual(facts["name"], "合成部件 304/316L")
-            self.assertEqual(facts["attributes"]["specification"], 'DN50/PN16 220V/50Hz 1/2" kg/m³')
+            self.assertEqual(facts["attributes"]["specification"], specification)
             self.assertIn("材质/用途", facts["elements_text"])
             self.assertIn("数字编号已隐去", facts["elements_text"])
             self.assertNotIn("1122334455", facts["elements_text"])
-            self.assertIn("原编码已隐去", facts["elements_text"])
+            self.assertEqual(facts["elements_text"].count("原编码已隐去"), 3)
             self.assertNotIn("5544332211", facts["elements_text"])
+            self.assertNotIn("73071900", facts["elements_text"])
+            self.assertIn("87654321", facts["elements_text"])
+            self.assertIn("304/316L", facts["elements_text"])
             answer = {"candidates": [{"hs": HS, "evidence_ids": []}], "suggested_hs": HS,
                       "missing_facts": ["images", "process"]}
             return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(answer)}}]})
 
         with model_transport(handler) as transport:
             output = get_engine().recommend(payload(
-                name="合成部件 304/316L", attributes={"specification": 'DN50/PN16 220V/50Hz 1/2" kg/m³'},
-                elements_text="材质/用途：钢制，合成图号1122334455，原编码：5544332211",
+                name="合成部件 304/316L", attributes={"specification": specification},
+                elements_text="材质/用途：钢制，合成图号1122334455，原编码：5544332211，"
+                              "原HS：73071900 304/316L，原编码：无，料号87654321",
             ))
         transport.assert_called_once()
         self.assertEqual(output.suggested_hs, HS)
@@ -160,7 +166,8 @@ class SkillEngineTests(TestCase):
     def test_workbench_path_and_secret_markers_are_not_sent_or_retried(self):
         for value in ("/tmp/A1/B2", "合成件 /private/AB/CD", "C:/A1/B2", "A1/../B2",
                       "../B2/C3", "relative/path", "https://unit.invalid/A1/B2",
-                      "原编码：/private/A1", "api_key：synthetic-marker"):
+                      "C:Steel/Brass", "/tmp/Steel/Brass", "Steel/../Brass", "Steel/Brass.xlsx",
+                      "原编码：/private/A1", "原编码：无效", "api_key：synthetic-marker"):
             with self.subTest(value=value), patch("adapters.engines.openai.httpx.AsyncClient") as transport:
                 with self.assertRaises(EngineTechnicalError) as caught:
                     get_engine().recommend(payload(elements_text=value))
@@ -183,7 +190,8 @@ class SkillEngineTests(TestCase):
         operator = make_user("skill-operator", Role.OPERATOR)
         expert = make_user("skill-expert", Role.EXPERT)
         self.client.force_login(supplier)
-        specs = ("304/316L", "图号1122334455", 'DN50/PN16 220V/50Hz 1/2"')
+        specs = ("304（不锈钢）/316L Φ50/Φ60", "图号1122334455 t/h kW/h pcs/box",
+                 'DN50/PN16 220V/50Hz 1/2" Steel/Brass On/Off')
         workbook = build_package(declaration_rows=[
             ["SYNTHETIC-C", str(i), f"合成部件{i}", "0000000000", f"用途：合成试验 {spec}", "13%", None, ""]
             for i, spec in enumerate(specs, 1)

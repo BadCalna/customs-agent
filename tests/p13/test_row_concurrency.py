@@ -51,7 +51,8 @@ class ParallelRowsTests(TestCase):
                 with lock:
                     active -= 1
 
-        with patch.object(services, "evaluate_payload", side_effect=evaluate_with_limit):
+        with self.assertLogs("apps.runs.services", level="WARNING") as logs, \
+             patch.object(services, "evaluate_payload", side_effect=evaluate_with_limit):
             perform_work(str(self.run.pk))
             self.assertEqual(self.run.items.filter(status="succeeded").count(), 3)
             self.assertEqual(self.run.items.filter(status="queued").count(), 1)
@@ -62,6 +63,13 @@ class ParallelRowsTests(TestCase):
         self.assertEqual(peak, 2)
         self.assertEqual(len(visits), 5)
         self.assertEqual(visits.count("合成商品0"), 2)
+        failed_attempt = self.run.items.get(item=self.items[0]).attempt_records.get(number=1)
+        self.assertEqual(failed_attempt.error_code, "TimeoutError")
+        self.assertEqual(len(logs.output), 1)
+        self.assertIn(f"run_id={self.run.pk}", logs.output[0])
+        self.assertIn(f"attempt_id={failed_attempt.pk}", logs.output[0])
+        self.assertIn("error_code=TimeoutError", logs.output[0])
+        self.assertNotIn("synthetic timeout", logs.output[0])
 
     def test_heartbeat_and_expired_token_fence_all_in_flight_outputs(self):
         evaluate = services.evaluate_payload

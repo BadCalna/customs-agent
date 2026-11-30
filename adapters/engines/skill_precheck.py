@@ -46,20 +46,20 @@ _MISSING_FACT_LABELS = {
 }
 _FACT_CODE = re.compile(r"(?<![0-9])[0-9](?:[\s.\-]*[0-9]){9,12}(?![0-9])")
 _LABELED_HS = re.compile(
-    rf"(?:supplier[_ -]?hs(?:[_ -]?raw)?|原\s*(?:HS|编码)|供应商\s*(?:HS|编码)|海关编码)\s*[:=：]\s*{_FACT_CODE.pattern}",
+    rf"(?:supplier[_ -]?hs(?:[_ -]?raw)?|原\s*(?:HS|编码)|供应商\s*(?:HS|编码)|海关编码)\s*[:=：]\s*"
+    rf"(?:[0-9]{{8}}(?![.\-]*[0-9])|{_FACT_CODE.pattern}|无(?=\Z|[\s,，;；、。.!?！？)）]))",
     re.IGNORECASE,
 )
 _PRIVATE_KEY = re.compile(r"(?:secret|password|token|api.?key|supplier.*hs|原码|原编码|海关编码|(?:^|_)id$|input_hash)", re.I)
-# Conservative fact-only guard: never try to distinguish a filesystem path from
-# a slash-delimited product string. Reject separators (including common Unicode
-# variants), so POSIX roots, drive paths, UNC paths and URLs cannot enter facts.
-# Source excerpts are checked separately and may legitimately contain slashes.
+# Standalone precheck rejects all path separators, including Unicode variants.
 _FACT_PATH_SEPARATOR = re.compile(r"[\\/／＼∕⁄]")
-# Recognize fragments such as DN50/PN16, 1/2", 220V/50Hz and 材质/用途.
-# A slash outside one of these fragments still trips the path guard.
-_SPEC_PART = re.compile(r"[A-Za-z.-]*\d[\w.-]*|[A-Z]{1,12}|[\u3400-\u9fff][\w.-]*|kg|mg|g|mm|cm|m[²³]?|s|min|h|L|l|rpm")
-_SLASH_FRAGMENT = re.compile(r"(?<![\w./])[\w.-]+(?:[ \t]*/[ \t]*[\w.-]+)+")
-_SLASHES = str.maketrans("／∕⁄", "///")
+# Workbench specifications can contain units, material names and qualifiers.
+# Only consume slashes inside recognized fragments, leaving paths for the guard.
+_SPEC_PART = re.compile(r"[A-Za-zΦφØø⌀.-]*\d[\w.-]*|[A-Z]{1,12}|[\u3400-\u9fff][\w.-]*|m[²³]")
+_SPEC_TERMS = frozenset("kg mg g t mm cm m s min h l rpm w kw pc pcs box steel brass on off".split())
+_SPEC_SEGMENT = r"[\w.⌀-]+(?:\([\w \t.-]+\))?"
+_SLASH_FRAGMENT = re.compile(rf"(?<![\w./⌀])(?<!\b[A-Za-z]:){_SPEC_SEGMENT}(?:[ \t]*/[ \t]*{_SPEC_SEGMENT})+")
+_SPEC_PUNCTUATION = str.maketrans("／∕⁄（）", "///()")
 
 
 def _safe_fact_text(value, hidden):
@@ -74,9 +74,13 @@ def _workbench_fact_text(value: str, hidden: tuple[str, ...]) -> str:
 
     def strip_spec(match: re.Match[str]) -> str:
         fragment = match.group()
-        return "" if all(_SPEC_PART.fullmatch(token.strip()) for token in fragment.split("/")) else fragment
+        for segment in fragment.split("/"):
+            token = segment.strip().partition("(")[0]
+            if not (_SPEC_PART.fullmatch(token) or token.casefold() in _SPEC_TERMS):
+                return fragment
+        return ""
 
-    if _FACT_PATH_SEPARATOR.search(_SLASH_FRAGMENT.sub(strip_spec, text.translate(_SLASHES))):
+    if _FACT_PATH_SEPARATOR.search(_SLASH_FRAGMENT.sub(strip_spec, text.translate(_SPEC_PUNCTUATION))):
         raise ValueError("path-like fact")
     return _FACT_CODE.sub("（数字编号已隐去）", text)
 

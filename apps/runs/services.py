@@ -377,10 +377,9 @@ def finish_attempt(attempt_id, token, output=None, error=None):
         row.error_message = f"技术执行失败（{attempt.error_code}），已尝试 {attempt.number} 次"
         row.result = {"attempts": attempt.number, "issues": [], "evidence": [],
                       **result_metadata(run)}
-        if engine_error:
-            elapsed_ms = int((attempt.finished_at - attempt.started_at).total_seconds() * 1000)
-            logger.warning("行级引擎执行失败 run_id=%s attempt_id=%s error_code=%s elapsed_ms=%d retry=%s",
-                           run.pk, attempt.pk, attempt.error_code, elapsed_ms, retry)
+        elapsed_ms = int((attempt.finished_at - attempt.started_at).total_seconds() * 1000)
+        logger.warning("行级引擎执行失败 run_id=%s attempt_id=%s error_code=%s elapsed_ms=%d retry=%s",
+                       run.pk, attempt.pk, attempt.error_code, elapsed_ms, retry)
     else:
         attempt.status, attempt.result = "succeeded", deepcopy(output)
         row.status, row.error_message = "succeeded", ""

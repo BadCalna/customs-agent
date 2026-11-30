@@ -108,7 +108,7 @@ class _UnavailableRegulatoryStore:
 
 
 class SkillOpenAIEngine:
-    engine_version = "skill-openai-2"
+    engine_version = "skill-openai-3"
 
     def __init__(self, *, reference_identity: dict | None = None):
         bundle, generation = _load_references(reference_identity)
