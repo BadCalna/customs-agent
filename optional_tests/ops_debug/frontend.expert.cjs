@@ -40,7 +40,8 @@ const server = http.createServer(async (req, res) => {
     if (url.pathname.endsWith("/capabilities")) data = {
       stages: ["precheck", "expert_check"], modes: ["mock", "live"], snapshot_ready: true,
       samples: [{ id: "demo", label: "预审样例", stage: "precheck", mode: "mock" },
-        { id: "expert-demo", label: "专家样例", stage: "expert_check", mode: "mock" }],
+        { id: "expert-demo", label: "原有已配置预审样例", stage: "precheck", mode: null },
+        { id: "builtin:expert-demo", label: "内置专家样例", stage: "expert_check", mode: "mock" }],
     };
     else if (url.pathname.endsWith("/previews")) data = {
       ticket: "ticket", stage: "expert_check", model_required: false,
@@ -74,9 +75,29 @@ const server = http.createServer(async (req, res) => {
     await page.waitForSelector(".sample");
     assert.equal(await page.locator("#expertFields").isVisible(), false);
     assert.equal(await page.locator('.sample[data-id="demo"]').isVisible(), true);
+    assert.equal(await page.locator('.sample[data-id="expert-demo"]').isVisible(), true);
+    assert.equal(await page.locator('.sample[data-id="builtin:expert-demo"]').isVisible(), false);
+    await page.click('.sample[data-id="expert-demo"]');
+    assert.equal(await page.locator('#factsForm').getAttribute('data-sample-id'), "expert-demo");
+    await page.click("#previewBtn");
+    await page.waitForSelector("#runBtn");
+    const configuredSample = requests.filter((r) => r.url.endsWith("/previews")).at(-1).body;
+    assert.deepEqual(configuredSample, { mode: "mock", stage: "precheck", sample_id: "expert-demo" });
+    await page.selectOption("#modeSelect", "live");
+    assert.equal(await page.locator('.sample[data-id="expert-demo"]').isVisible(), true);
+    assert.equal(await page.locator('.sample[data-id="demo"]').isVisible(), false);
+    assert.equal(await page.locator('#factsForm').getAttribute('data-sample-id'), "expert-demo");
+    await page.click("#previewBtn");
+    await page.waitForSelector("#runBtn");
+    const liveConfiguredSample = requests.filter((r) => r.url.endsWith("/previews")).at(-1).body;
+    assert.deepEqual(liveConfiguredSample, { mode: "live", stage: "precheck", sample_id: "expert-demo" });
+    await page.selectOption("#modeSelect", "mock");
     await page.selectOption("#stageSelect", "expert_check");
     assert.equal(await page.locator("#expertFields").isVisible(), true);
     assert.equal(await page.locator('.sample[data-id="demo"]').isVisible(), false);
+    assert.equal(await page.locator('.sample[data-id="expert-demo"]').isVisible(), false);
+    assert.equal(await page.locator('.sample[data-id="builtin:expert-demo"]').isVisible(), true);
+    assert.equal(await page.locator('#factsForm').getAttribute('data-sample-id'), null);
     await page.fill('[name="name"]', "脱敏商品");
     await page.fill('[name="submitted_hs"]', "0101210010");
     await page.fill('[name="supplier_tax_rate_raw"]', "13%");
@@ -107,20 +128,22 @@ const server = http.createServer(async (req, res) => {
     assert.equal(await page.locator("#runView").isVisible(), false);
     await page.selectOption("#stageSelect", "expert_check");
     await page.fill('[name="tariff_version"]', "invalid-old-free-input");
-    await page.click('.sample[data-id="expert-demo"]');
+    await page.click('.sample[data-id="builtin:expert-demo"]');
     assert.equal(await page.locator('[name="submitted_hs"]').isDisabled(), true);
     assert.equal(await page.locator('[name="tariff_version"]').isDisabled(), true);
     assert.equal(await page.locator('[name="declaration_date"]').isDisabled(), true);
     await page.click("#previewBtn");
     await page.waitForSelector("#runBtn");
     const sample = requests.filter((r) => r.url.endsWith("/previews")).at(-1).body;
-    assert.equal(sample.sample_id, "expert-demo");
+    assert.equal(sample.sample_id, "builtin:expert-demo");
+    assert.equal(sample.stage, "expert_check");
     assert.equal(sample.expert, undefined);
     assert.equal(sample.facts, undefined);
     await page.goto(base + "/ops/debug/?parent_run_id=expert-run");
     await page.waitForSelector(".sample", { state: "attached" });
     assert.equal(await page.locator("#stageSelect").inputValue(), "expert_check");
     assert.equal(await page.locator("#stageSelect").isDisabled(), true);
+    assert.equal(await page.locator('.sample:visible').count(), 0);
     assert.equal(await page.locator('[name="tariff_version"]').isDisabled(), true);
     await page.click("#previewBtn");
     await page.waitForSelector("#runBtn");
@@ -182,7 +205,7 @@ const server = http.createServer(async (req, res) => {
     await page.waitForTimeout(50);
     assert.ok(requests.some((r) => r.url.includes("runs?stage=expert_check")));
     assert.equal(errors.length, 0, errors.join("\n"));
-    console.log("Expert debug UI: manual input, samples, pinned rerun, four findings, escaped content, filters passed.");
+    console.log("Expert debug UI: configured expert-demo precheck identity, colon fallback expert sample, manual input, pinned rerun, four findings, escaped content, filters passed.");
   } finally {
     if (browser) await browser.close();
     server.close();

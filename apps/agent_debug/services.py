@@ -52,13 +52,13 @@ def _input(facts, basis=None, mock_scenario=None, *, stage="precheck", expert=No
 def samples():
     found = {key: (label, _input(facts, mock_scenario=scenario), "mock_sample")
              for key, (label, facts, scenario) in _BUILT_IN.items()}
-    found["expert-demo"] = ("合成样例 · 专家核查", _input(
-        {"name": "演示连接线", "attributes": {"material": "铜", "usage": "低压传输"}},
-        mock_scenario="normal", stage="expert_check", expert={"submitted_hs": "8544422900"}), "mock_sample")
     reserved = set(found)
     approved = _json_setting("OPS_DEBUG_SAMPLES", [])
     if not isinstance(approved, list):
-        return found
+        approved = []
+    # expert-demo was historically a valid configured ID. Even an invalid or
+    # duplicate declaration must not silently turn that ID into a mock sample.
+    expert_id_claimed = any(isinstance(row, dict) and row.get("id") == "expert-demo" for row in approved)
     registered = set()
     for row in approved:
         if not isinstance(row, dict) or row.keys() - {"id", "label", "facts", "query_basis", "stage", "expert"}:
@@ -76,6 +76,12 @@ def samples():
                                       stage=row.get("stage", "precheck"), expert=row.get("expert")), "approved_sample")
         except (ValidationError, ValueError, TypeError):
             continue
+    # ':' cannot occur in configured IDs, so this fallback cannot take over a
+    # second user sample. Keep the original convenience ID when it is unclaimed.
+    expert_id = "builtin:expert-demo" if expert_id_claimed else "expert-demo"
+    found[expert_id] = ("合成样例 · 专家核查", _input(
+        {"name": "演示连接线", "attributes": {"material": "铜", "usage": "低压传输"}},
+        mock_scenario="normal", stage="expert_check", expert={"submitted_hs": "8544422900"}), "mock_sample")
     return found
 
 

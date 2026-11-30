@@ -96,6 +96,15 @@ class _FrozenStore:
         return copy.deepcopy(self._snapshot)
 
 
+class _InvalidOptionalRegulatoryStore:
+    """Present but unreadable: never treat a malformed snapshot as no requirements."""
+
+    def load(self) -> Any:
+        # Keep neither the parser exception nor its source text. Core release
+        # integrity and provenance have already passed before this is installed.
+        raise tax.SourceStoreError("Optional regulatory snapshot contract is invalid; requirements remain unverified")
+
+
 def _fingerprint(value: Any) -> str:
     # P23 canonical_json: UTF-8, sorted keys, compact separators, ensure_ascii=False.
     text = json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
@@ -353,6 +362,9 @@ class ReferenceBundle:
     P23 currently publishes 2026 / 2026C / 2026-11-17T10-20 respectively.
     fingerprint is the P23 release fingerprint; history fingerprint is separate
     in source_metadata. Metadata contains no private record/reviewer/path data.
+    An optional regulatory snapshot with valid release integrity/provenance but
+    invalid record semantics stays explicitly unreadable; it cannot disable
+    core precheck sources or be mistaken for absent/no-requirements data.
     """
 
     bundle_id: str
@@ -405,10 +417,20 @@ class ReferenceBundle:
             if not cs.load().version:
                 raise ReferenceBundleError("Commentary version required")
         rs = None
+        regulatory_invalid = False
         if "p17_regulatory" in payloads:
-            # Only the independently validated P17 condition snapshot is usable.
-            # A regulatory_code_ledger is never converted into regulatory facts.
-            rs = _parse(regulatory._snapshot_from_payload, payloads["p17_regulatory"], "p17_regulatory")
+            # Release bytes/path/provenance must pass above, and typed source
+            # metadata is also mandatory. Only optional snapshot semantics are
+            # isolated; they must not disable P16's valid core tariff sources.
+            try:
+                regulatory.RegulatoryDatasetInfo.model_validate(payloads["p17_regulatory"]["dataset"])
+            except Exception:
+                raise ReferenceBundleError("p17_regulatory: source metadata invalid") from None
+            try:
+                rs = _parse(regulatory._snapshot_from_payload, payloads["p17_regulatory"], "p17_regulatory")
+            except ReferenceBundleError:
+                rs = _InvalidOptionalRegulatoryStore()
+                regulatory_invalid = True
         metadata: dict[str, Any] = {}
         for name, payload in payloads.items():
             meta = payload["dataset"]
@@ -423,11 +445,18 @@ class ReferenceBundle:
         if cs is not None:
             metadata["tariff_commentary"]["authoritative"] = cs.load().dataset.authoritative
         if rs is not None:
-            regulatory_snapshot = rs.load()
-            metadata["p17_regulatory"].update(
-                authoritative=regulatory_snapshot.dataset.authoritative,
-                versions=[v.version for v in regulatory_snapshot.versions],
-            )
+            if regulatory_invalid:
+                # Do not publish malformed schema text or parser diagnostics.
+                metadata["p17_regulatory"].update(
+                    status="query_failed", error_code="REG_SNAPSHOT_INVALID",
+                    schema_version=None, authoritative=False, versions=[],
+                )
+            else:
+                regulatory_snapshot = rs.load()
+                metadata["p17_regulatory"].update(
+                    status="ready", authoritative=regulatory_snapshot.dataset.authoritative,
+                    versions=[v.version for v in regulatory_snapshot.versions],
+                )
         metadata["p14_tariff"]["versions"] = versions
         metadata["p14_elements"]["versions"] = [v.version for v in element_snapshot.versions]
         metadata["p17_tax_rates"]["versions"] = [v.version for v in tax_snapshot.versions]

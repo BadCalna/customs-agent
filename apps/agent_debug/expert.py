@@ -142,13 +142,24 @@ class _DebugExpertEngine(ExpertCheckEngine):
                 or result.expert_review_required or result.dual_use
                 or result.outcome not in (RegulatoryOutcome.MEASURES_REQUIRED, RegulatoryOutcome.DECLARED_NONE)):
             return DebugRegulatory()
+        record = result.record
+        if (record is None or result.query is None or record.version != result.version.version
+                or record.hs_code != result.format.normalized
+                or result.query.hs_code_raw != result.format.raw
+                or [m.model_dump() for m in result.measures] != [m.model_dump() for m in (record.measures or [])]):
+            return DebugRegulatory()
         measures = []
-        for measure in result.measures:
+        # P17 creates :measureN from the original record's 1-based order. The
+        # validated DTO preserves that order; location alone is never identity.
+        for index, measure in enumerate(result.measures, start=1):
             if not _POLICY_CODE.fullmatch(measure.code):
                 return DebugRegulatory()
-            matching = [e for e in result.evidence if e.document == measure.document and e.locator == measure.locator
-                        and e.status is EvidenceStatus.OBTAINED and e.evidence_id.startswith("reg:")]
-            if not matching:
+            identity = f"reg:{record.version}:{record.hs_code}:{record.direction.value}:measure{index}"
+            matching = [e for e in result.evidence if e.evidence_id == identity]
+            if (len(matching) != 1 or matching[0].status is not EvidenceStatus.OBTAINED
+                    or matching[0].document != measure.document or matching[0].locator != measure.locator
+                    or matching[0].source_type != result.dataset.source_type
+                    or matching[0].query != {"hs_code": result.format.normalized, "measure_code": measure.code}):
                 return DebugRegulatory()
             measures.append(DebugRegulatoryMeasure(code=measure.code, category=measure.category.value,
                                                    evidence_ids=[digest(e.evidence_id) for e in matching]))
@@ -252,9 +263,9 @@ class _Forward:
 
 
 class DebugExpertAdapter:
-    engine_version = "debug-" + ENGINE_VERSION + "-2"
+    engine_version = "debug-" + ENGINE_VERSION + "-3"
     prompt_version = PROMPT_VERSION
-    rules_version = RULES_VERSION + "-debug-text-2"
+    rules_version = RULES_VERSION + "-debug-text-3"
 
     def __init__(self, snapshot, mode, materials=None):
         self.snapshot = deepcopy(snapshot)
@@ -262,7 +273,7 @@ class DebugExpertAdapter:
         self._preview = None
         if mode == "mock":
             self.engine = MockEngine()
-            self.engine_version = "debug-expert-mock-2"
+            self.engine_version = "debug-expert-mock-3"
         elif mode == "live" and materials is not None:
             bundle = materials.bundle
             regulatory_source = getattr(bundle, "regulatory_source", None)

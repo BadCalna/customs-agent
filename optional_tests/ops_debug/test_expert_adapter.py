@@ -7,6 +7,7 @@ import pytest
 
 from adapters.engines.expert_check import _strict_model_json
 from adapters.engines.reference_bundle import ReferenceBundle, ReferenceBundleConfig, ReferenceBundleError
+from adapters.sources.regulatory_lookup import MeasureCategory
 from apps.agent_debug.contracts import digest, json_bytes
 from apps.agent_debug.errors import DebugError
 from apps.agent_debug.expert import DebugExpertAdapter, payload_for, safe_result
@@ -300,7 +301,7 @@ def test_regulatory_code_ledger_is_not_a_regulatory_condition_source(tmp_path):
 
 
 @pytest.mark.parametrize("problem", ["schema", "records", "direction", "version"])
-def test_invalid_regulatory_snapshot_rejected_even_with_valid_release_hash(tmp_path, problem):
+def test_invalid_optional_regulatory_snapshot_is_structured_failure_without_blocking_core(tmp_path, problem):
     data = regulatory_data()
     reg = data["p17_regulatory"]
     if problem == "schema":
@@ -312,8 +313,17 @@ def test_invalid_regulatory_snapshot_rejected_even_with_valid_release_hash(tmp_p
     else:
         reg["records"][0]["version"] = "2025"
     path, _ = release_fixture(tmp_path, data=data, reviewed=True)
-    with pytest.raises(ReferenceBundleError, match="p17_regulatory: snapshot contract invalid"):
-        ReferenceBundle.load(ReferenceBundleConfig(release_dir=path))
+    bundle = ReferenceBundle.load(ReferenceBundleConfig(release_dir=path))
+    assert bundle.hs_source.lookup({"hs_code_raw": HS, "basis": {"declaration_date": "2026-11-18"}}).declaration_ready
+    source = snapshot()
+    model = Mock()
+    model.complete.return_value = neutral()
+    output = DebugExpertAdapter(source, "live", SimpleNamespace(bundle=bundle)).execute(payload_for(source, "live"), model)
+    result = safe_result(output)
+    assert result["regulatory"] == {"outcome": "unknown", "verified": False, "measures": []}
+    assert any(i.code.startswith("REG_") for i in output.issues)
+    assert any(i.code == "REG_QUERY_FAILED" for i in output.issues)
+    assert result["evidence_status"] == "query_failed"
 
 
 def applicable_data(*, measures=False, reviewed=True):
@@ -432,3 +442,48 @@ def test_source_measure_code_is_not_a_container_for_free_text(tmp_path):
     result = safe_result(output)
     assert result["regulatory"] == {"outcome": "unknown", "verified": False, "measures": []}
     assert b"PRIVATE" not in json_bytes(result)
+
+
+@pytest.mark.parametrize("codes", [("B", "N"), ("B", "B")])
+def test_regulatory_measures_at_same_locator_keep_exact_evidence_identity(tmp_path, codes):
+    data = applicable_data(measures=True)
+    record = data["p17_regulatory"]["records"][0]
+    record["measures"] = [
+        {"code": codes[0], "category": "licence", "name": "测试许可证",
+         "document": "UNIT-SHARED-DOCUMENT", "locator": "same-row"},
+        {"code": codes[1], "category": "inspection_quarantine", "name": "测试检验检疫",
+         "document": "UNIT-SHARED-DOCUMENT", "locator": "same-row"},
+    ]
+    path, _ = release_fixture(tmp_path, data=data, reviewed=True)
+    bundle = ReferenceBundle.load(ReferenceBundleConfig(release_dir=path))
+    source = snapshot()
+    model = Mock()
+    model.complete.return_value = neutral()
+    adapter = DebugExpertAdapter(source, "live", SimpleNamespace(bundle=bundle))
+    output = adapter.execute(payload_for(source, "live"), model)
+    result = safe_result(output)
+    assert result["regulatory"]["verified"] is True
+    assert [m["evidence_ids"] for m in result["regulatory"]["measures"]] == [
+        [digest(f"reg:2026:{HS}:export:measure1")],
+        [digest(f"reg:2026:{HS}:export:measure2")],
+    ]
+
+
+@pytest.mark.parametrize("mutation", ["query_code", "query_hs", "identity", "duplicate_identity", "record_order"])
+def test_regulatory_measure_evidence_identity_drift_fails_closed(tmp_path, mutation):
+    adapter, _ = run_applicable(tmp_path, snapshot(), measures=True)
+    result = adapter.engine.regulatory_result.model_copy(deep=True)
+    evidence = result.evidence[-1]
+    if mutation == "query_code":
+        evidence.query = {"hs_code": HS, "measure_code": "OTHER"}
+    elif mutation == "query_hs":
+        evidence.query = {"hs_code": "9999999999", "measure_code": "X1"}
+    elif mutation == "identity":
+        evidence.evidence_id = f"reg:2026:{HS}:export:measure2"
+    elif mutation == "duplicate_identity":
+        result.evidence.append(evidence.model_copy(deep=True))
+    else:
+        result.record.measures[0].category = MeasureCategory.INSPECTION_QUARANTINE
+    adapter.engine.regulatory_result = result
+    assert adapter.engine._regulatory_summary().model_dump() == {
+        "outcome": "unknown", "verified": False, "measures": []}
