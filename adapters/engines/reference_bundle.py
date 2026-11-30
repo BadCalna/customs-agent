@@ -21,6 +21,7 @@ from typing import Any, Mapping
 from adapters.sources import declaration_elements as elements
 from adapters.sources import history_search as history
 from adapters.sources import hs_lookup as tariff
+from adapters.sources import regulatory_lookup as regulatory
 from adapters.sources import tariff_commentary as commentary
 from adapters.sources import tax_lookup as tax
 
@@ -93,6 +94,15 @@ class _FrozenStore:
 
     def load(self) -> Any:
         return copy.deepcopy(self._snapshot)
+
+
+class _InvalidOptionalRegulatoryStore:
+    """Present but unreadable: never treat a malformed snapshot as no requirements."""
+
+    def load(self) -> Any:
+        # Keep neither the parser exception nor its source text. Core release
+        # integrity and provenance have already passed before this is installed.
+        raise tax.SourceStoreError("Optional regulatory snapshot contract is invalid; requirements remain unverified")
 
 
 def _fingerprint(value: Any) -> str:
@@ -352,6 +362,9 @@ class ReferenceBundle:
     P23 currently publishes 2026 / 2026C / 2026-11-17T10-20 respectively.
     fingerprint is the P23 release fingerprint; history fingerprint is separate
     in source_metadata. Metadata contains no private record/reviewer/path data.
+    An optional regulatory snapshot with valid release integrity/provenance but
+    invalid record semantics stays explicitly unreadable; it cannot disable
+    core precheck sources or be mistaken for absent/no-requirements data.
     """
 
     bundle_id: str
@@ -367,6 +380,8 @@ class ReferenceBundle:
     elements_store: Any
     tax_rate_store: Any
     commentary_store: Any = None
+    regulatory_source: regulatory.RegulatorySource | None = None
+    regulatory_store: Any = None
 
     @classmethod
     def load(cls, config: ReferenceBundleConfig | None = None) -> "ReferenceBundle":
@@ -401,6 +416,21 @@ class ReferenceBundle:
             cs = _parse(commentary._snapshot_from_payload, payloads["tariff_commentary"], "tariff_commentary", config.commentary_store)
             if not cs.load().version:
                 raise ReferenceBundleError("Commentary version required")
+        rs = None
+        regulatory_invalid = False
+        if "p17_regulatory" in payloads:
+            # Release bytes/path/provenance must pass above, and typed source
+            # metadata is also mandatory. Only optional snapshot semantics are
+            # isolated; they must not disable P16's valid core tariff sources.
+            try:
+                regulatory.RegulatoryDatasetInfo.model_validate(payloads["p17_regulatory"]["dataset"])
+            except Exception:
+                raise ReferenceBundleError("p17_regulatory: source metadata invalid") from None
+            try:
+                rs = _parse(regulatory._snapshot_from_payload, payloads["p17_regulatory"], "p17_regulatory")
+            except ReferenceBundleError:
+                rs = _InvalidOptionalRegulatoryStore()
+                regulatory_invalid = True
         metadata: dict[str, Any] = {}
         for name, payload in payloads.items():
             meta = payload["dataset"]
@@ -414,6 +444,19 @@ class ReferenceBundle:
             metadata[name]["authoritative"] = snapshot.dataset.authoritative
         if cs is not None:
             metadata["tariff_commentary"]["authoritative"] = cs.load().dataset.authoritative
+        if rs is not None:
+            if regulatory_invalid:
+                # Do not publish malformed schema text or parser diagnostics.
+                metadata["p17_regulatory"].update(
+                    status="query_failed", error_code="REG_SNAPSHOT_INVALID",
+                    schema_version=None, authoritative=False, versions=[],
+                )
+            else:
+                regulatory_snapshot = rs.load()
+                metadata["p17_regulatory"].update(
+                    status="ready", authoritative=regulatory_snapshot.dataset.authoritative,
+                    versions=[v.version for v in regulatory_snapshot.versions],
+                )
         metadata["p14_tariff"]["versions"] = versions
         metadata["p14_elements"]["versions"] = [v.version for v in element_snapshot.versions]
         metadata["p17_tax_rates"]["versions"] = [v.version for v in tax_snapshot.versions]
@@ -431,4 +474,6 @@ class ReferenceBundle:
             commentary_source=commentary.TariffCommentarySource(cs) if config.include_commentary and cs is not None else None,
             tariff_store=ts, elements_store=es, tax_rate_store=xs,
             commentary_store=cs if config.include_commentary else None,
+            regulatory_source=regulatory.RegulatorySource(rs) if rs is not None else None,
+            regulatory_store=rs,
         )
