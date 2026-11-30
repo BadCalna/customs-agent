@@ -56,5 +56,38 @@ jobs:
       - name: AI precheck and expert engine regression
         run: .venv-customs/bin/python manage.py test tests/p16_real tests/p18 --noinput
 
+      - name: Worker, export, and cloud settings regression
+        run: .venv-customs/bin/python manage.py test tests/p13 tests.p20.test_exports tests/p22 --noinput
+
       - name: Agent debug regression
         run: .venv-customs/bin/python -m pytest -c optional_tests/ops_debug/pytest.ini optional_tests/ops_debug -q
+
+  runtime-image:
+    name: Runtime image (Linux)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build runtime image
+        run: docker build -f deploy/Dockerfile -t customs-agent:ci .
+
+      - name: Load packaged skill without host files
+        run: |
+          docker run --rm --network none customs-agent:ci python -c '
+          import os
+          import secrets
+          from pathlib import Path
+          import django
+          from django.core.management import call_command
+
+          os.environ.update(DJANGO_SETTINGS_MODULE="config.settings", DJANGO_SECRET_KEY=secrets.token_urlsafe())
+          django.setup()
+          from adapters.engines.skill_precheck import DEFAULT_SKILL_PATH, _load_skill
+
+          assert _load_skill(DEFAULT_SKILL_PATH)["rules"]
+          assert not any(Path(path).exists() for path in ("docs", "data", ".env", "deploy/.env"))
+          call_command("check")
+          '

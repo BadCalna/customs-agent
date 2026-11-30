@@ -21,7 +21,7 @@ import unicodedata
 from copy import deepcopy
 from pathlib import Path
 
-from apps.api.schemas import EvidenceEntry, EvidenceStatus
+from apps.api.schemas import EvidenceEntry, EvidenceStatus, IssueEntry
 from adapters.sources.declaration_elements import DeclarationElementsResult, ElementQuery, Sufficiency
 from adapters.sources.history_search import HistoryQuery, HistorySearchResult
 from adapters.sources.hs_lookup import HsLookupResult, HsQuery, QueryBasis, _parse_date
@@ -36,8 +36,13 @@ from .reference_bundle import ReferenceBundle
 
 ENGINE_VERSION = "skill-precheck-injected-0.1"
 PACKET_VERSION = "p16.skill-precheck.1"
-DEFAULT_SKILL_PATH = Path(__file__).resolve().parents[2] / "docs/skills/steel-hs-declaration/SKILL.md"
+DEFAULT_SKILL_PATH = Path(__file__).resolve().parent / "skills/steel-hs-declaration/SKILL.md"
 _PROMPT_PATH = Path(__file__).resolve().parent / "prompts/precheck/skill_adapter.md"
+_MISSING_FACT_LABELS = {
+    "name": "品名", "material": "材质", "usage": "用途", "model": "型号",
+    "process": "工艺", "composition": "成分", "function": "功能",
+    "specification": "规格", "images": "商品图片",
+}
 _FACT_CODE = re.compile(r"(?<![0-9])[0-9](?:[\s.\-]*[0-9]){9,12}(?![0-9])")
 _PRIVATE_KEY = re.compile(r"(?:secret|password|token|api.?key|supplier.*hs|原码|原编码|海关编码|(?:^|_)id$|input_hash)", re.I)
 # Conservative fact-only guard: never try to distinguish a filesystem path from
@@ -451,6 +456,7 @@ class SkillPrecheckAdapter(PrecheckEngine):
         except Exception:
             raise EngineTechnicalError("预审模型调用失败") from None
         answer = _strict_json(raw)
+        suggested_hs = None if answer.missing_facts else answer.suggested_hs
         index = {e["evidence_id"]: e for e in request["reference_packet"]["evidence_index"]}
         for candidate in answer.candidates:
             if any(ref not in index for ref in candidate.evidence_ids):
@@ -482,7 +488,7 @@ class SkillPrecheckAdapter(PrecheckEngine):
                     gaps.append(_issue(prefix + "_BASIS_PENDING", "目录召回编码或要素的版本/资料待核"))
         for record in history.get("records", []):
             gaps.append(_issue("HISTORY_CROSSCHECK_PENDING",
-                               "独立判断后取得历史参考；编码" + ("相同" if record["historical_hs"] == answer.suggested_hs else "不同或未定码")
+                               "独立判断后取得历史参考；编码" + ("相同" if record["historical_hs"] == suggested_hs else "不同或未定码")
                                + "不证明当前归类正确；差异字段：" + ("、".join(record["diff_keys"]) or "未列差异")
                                + "；关键属性冲突：" + ("有" if record["key_attribute_conflict"] else "未标记")
                                + "；未核字段：" + ("、".join(record["unverified_keys"]) or "未列")
@@ -534,15 +540,17 @@ class SkillPrecheckAdapter(PrecheckEngine):
             candidates.append(Candidate(hs=candidate.hs, reason="文本独立候选；P14后验核验与归类待核事项另列", confidence=None))
         if not candidates:
             gaps.append(_issue("NO_INDEPENDENT_CANDIDATE", "未形成独立候选，需专家核查"))
-        elif answer.suggested_hs is None:
+        elif suggested_hs is None:
             gaps.append(_issue("CANDIDATE_UNDECIDED", "独立候选未确定，需专家核查"))
-        gaps.extend(_issue("MODEL_FACTS_PENDING", "待核事实需人工确认，不自动派发补料", field=f) for f in answer.missing_facts)
+        gaps.extend(IssueEntry(code="MODEL_FACTS_PENDING", field=field, missing=_MISSING_FACT_LABELS[field],
+                               message="待核事实需人工确认", suggested_role="expert")
+                    for field in answer.missing_facts)
         unique = {}
         for entry in evidence:
             if entry.evidence_id in unique and unique[entry.evidence_id] != entry:
                 raise EngineTechnicalError("预审来源证据标识冲突")
             unique[entry.evidence_id] = entry
-        return RecommendOutput(candidates=candidates, suggested_hs=answer.suggested_hs, confidence=None,
+        return RecommendOutput(candidates=candidates, suggested_hs=suggested_hs, confidence=None,
                                confidence_note="未经真实评测与校准，不提供概率。" + ANCHORING_NOTICE,
                                gaps=list({json.dumps(g.model_dump(), sort_keys=True): g for g in gaps}.values()),
                                evidence=list(unique.values()), evidence_status=_worst_status(statuses))

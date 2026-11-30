@@ -30,14 +30,14 @@ def mode(name, default, choices):
 
 
 PAGE_DATA_MODE = mode("CUSTOMS_PAGE_MODE", "live", ("live", "fixture"))
-ENGINE_MODE = mode("CUSTOMS_ENGINE_MODE", "mock", ("mock", "openai"))
+ENGINE_MODE = mode("CUSTOMS_ENGINE_MODE", "mock", ("mock", "openai", "skill_openai"))
 EXECUTOR_MODE = mode("CUSTOMS_EXECUTOR_MODE", "inline", ("inline", "rq"))
 NOTIFICATION_MODE = mode("CUSTOMS_NOTIFICATION_MODE", "mock", ("mock", "disabled"))
 CUSTOMS_AI_API_BASE = os.environ.get("CUSTOMS_AI_API_BASE", "").strip().rstrip("/")
 CUSTOMS_AI_API_KEY = os.environ.get("CUSTOMS_AI_API_KEY", "").strip()
 CUSTOMS_AI_MODEL = os.environ.get("CUSTOMS_AI_MODEL", "").strip()
 CUSTOMS_AI_TIMEOUT_SECONDS = 60
-if ENGINE_MODE == "openai":
+if ENGINE_MODE in ("openai", "skill_openai"):
     from urllib.parse import urlsplit
 
     endpoint = urlsplit(CUSTOMS_AI_API_BASE)
@@ -46,7 +46,7 @@ if ENGINE_MODE == "openai":
             or (endpoint.scheme == "http" and os.environ.get("CUSTOMS_AI_ALLOW_HTTP") != "1")):
         raise ImproperlyConfigured("CUSTOMS_AI_API_BASE 必须是 HTTPS 服务地址；内网 HTTP 须显式设置 CUSTOMS_AI_ALLOW_HTTP=1")
     if not CUSTOMS_AI_API_KEY or not CUSTOMS_AI_MODEL:
-        raise ImproperlyConfigured("openai 引擎需要 CUSTOMS_AI_API_KEY 和 CUSTOMS_AI_MODEL")
+        raise ImproperlyConfigured("真实引擎需要 CUSTOMS_AI_API_KEY 和 CUSTOMS_AI_MODEL")
     try:
         CUSTOMS_AI_TIMEOUT_SECONDS = int(os.environ.get("CUSTOMS_AI_TIMEOUT_SECONDS", "60"))
     except ValueError as exc:
@@ -174,6 +174,7 @@ CUSTOMS_QUEUE_TIMEOUT = byte_setting("CUSTOMS_QUEUE_TIMEOUT", 300)
 CUSTOMS_QUEUE_LEASE_SECONDS = byte_setting("CUSTOMS_QUEUE_LEASE_SECONDS", 360)
 CUSTOMS_QUEUE_REDELIVERY_SECONDS = byte_setting("CUSTOMS_QUEUE_REDELIVERY_SECONDS", 30)
 CUSTOMS_ROW_MAX_ATTEMPTS = byte_setting("CUSTOMS_ROW_MAX_ATTEMPTS", 3)
+CUSTOMS_ROW_CONCURRENCY = byte_setting("CUSTOMS_ROW_CONCURRENCY", 1)
 CUSTOMS_RETRY_BACKOFF_SECONDS = byte_setting("CUSTOMS_RETRY_BACKOFF_SECONDS", 2)
 if CUSTOMS_QUEUE_LEASE_SECONDS <= CUSTOMS_QUEUE_TIMEOUT:
     raise ImproperlyConfigured("队列租约必须长于 worker 超时。")

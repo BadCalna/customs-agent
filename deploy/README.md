@@ -156,6 +156,17 @@ docker compose -f deploy/docker-compose.yml --env-file deploy/.env logs migrate 
 
 ---
 
+### 工作台组合引擎
+
+在隔离的测试部署中设置 `CUSTOMS_ENGINE_MODE=skill_openai`，沿用既有 `CUSTOMS_AI_*` 配置。将 P23 已发布目录（含 `current` 和 `releases/`）及 P15 发布目录放入专用挂载，保留发布指针和历史版本。按 `deploy/.env.example` 填写主机目录和容器内路径。P23 发布需要含税则、申报要素、退税、品目注释。
+
+```bash
+docker compose --env-file deploy/.env -f deploy/docker-compose.yml -f deploy/docker-compose.skill-engine.yml config --quiet
+docker compose --env-file deploy/.env -f deploy/docker-compose.yml -f deploy/docker-compose.skill-engine.yml up -d --build
+```
+
+测试部署启动后，上传 50～60 行合成表。用业务员账号查看预审结果和补料清单，检查缺少关键事实的行是否保留空建议编码并标明缺项。提交后用专家账号核对提交码和证据来源。用 `CUSTOMS_ROW_CONCURRENCY=5` 到 `8` 记录从上传到预审完成的耗时和重试次数，并观察一次 worker 中断恢复。
+
 ## 5. 启动后检查（逐条做，别跳）
 
 ```bash

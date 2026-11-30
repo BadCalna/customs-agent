@@ -14,7 +14,7 @@ from django.db.models import Q
 from django.http import Http404
 from django.utils import timezone
 
-from adapters.engines.protocols import CompareInput, ExpertCheckInput, get_engine
+from adapters.engines.protocols import CompareInput, Engine, ExpertCheckInput, RecommendInput, get_engine
 from apps.accounts.errors import ApiError
 from apps.accounts.errors import AuthenticationRequired
 from apps.accounts.permissions import CONFIRM, DECIDE, READ, require_action
@@ -293,31 +293,36 @@ def _payload(run, item):
     return payload
 
 
-def evaluate_row(run, item):
-    """Pure engine boundary: call only outside Task/Run DB locks."""
-    engine = get_engine()
+def row_engine(run) -> Engine:
+    engine = get_engine(snapshot=run.engine_snapshot) if settings.ENGINE_MODE == "skill_openai" else get_engine()
     if not engine_matches(run, engine):
         raise RuntimeError("Run 引擎配置已变化，必须发起完整新轮")
-    payload = _payload(run, item)
+    return engine
+
+
+def evaluate_row(run, item):
+    """Sequential execution path, with the same payload and result as the pool."""
+    engine = row_engine(run)
+    output = evaluate_payload(engine, _payload(run, item), item.supplier_hs_raw)
+    attach_history(run, item, engine, output)
+    return output
+
+
+def evaluate_payload(engine: Engine, payload: RecommendInput | ExpertCheckInput, supplier_hs_raw: str) -> dict:
+    """Only immutable row facts and engine sources cross into a model thread."""
     metadata = {k: getattr(payload.context, k) for k in ("engine_version", "prompt_version", "rules_version", "input_hash")}
     metadata["result_mode"] = payload.context.result_mode.value
     if payload.context.mock_scenario:
         metadata["mock_scenario"] = payload.context.mock_scenario
-    if run.kind == Run.Kind.PRECHECK:
+    if isinstance(payload, RecommendInput):
         recommendation = engine.recommend(payload)
         comparison = engine.compare(CompareInput(context=payload.context, recommendation=recommendation,
-                                                  supplier_hs_raw=item.supplier_hs_raw))
+                                                  supplier_hs_raw=supplier_hs_raw))
         result = {"candidates": [v.model_dump(mode="json") for v in recommendation.candidates],
             "comparison_reason": comparison.reason, "confidence_note": recommendation.confidence_note,
             "evidence_status": recommendation.evidence_status.value if recommendation.evidence_status else None,
             "evidence": [v.model_dump(mode="json") for v in recommendation.evidence],
             "issues": inline._merge_issues(recommendation.gaps, comparison.issues), **metadata}
-        # Match inline: history is post-recommendation internal reference only,
-        # never recommendation input or supplier-visible generic evidence.
-        history_source = inline.precheck_history_source()
-        history_reference = inline.precheck_history_reference(item, source=history_source)
-        if history_reference is not None:
-            result["history_reference"] = history_reference.model_dump(mode="json")
         return {"suggested_hs": recommendation.suggested_hs, "comparison_status": comparison.comparison_status.value,
                 "confidence": recommendation.confidence, "result": result}
     output = engine.expert_check(payload)
@@ -326,6 +331,15 @@ def evaluate_row(run, item):
                 "evidence_status": output.evidence_status.value if output.evidence_status else None,
                 "evidence": [v.model_dump(mode="json") for v in output.evidence],
                 "issues": [v.model_dump(mode="json") for v in output.issues], **metadata}}
+
+
+def attach_history(run, item, engine, output):
+    if run.kind == Run.Kind.PRECHECK:
+        # Only the coordinator may read ORM-backed history. Its details are
+        # internal and must never enter the model payload or generic evidence.
+        history = inline._row_history_reference(run, item, engine)
+        if history is not None:
+            output["result"]["history_reference"] = history.model_dump(mode="json")
 
 
 @transaction.atomic

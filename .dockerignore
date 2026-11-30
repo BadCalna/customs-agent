@@ -51,7 +51,11 @@ docs/参考模板/
 # 文档、测试与试验物不参与运行
 docs/
 tests/
-experiments/
+# P20 导出在运行时依赖此目录的 Python 模块。
+experiments/*
+!experiments/excel_fidelity/
+experiments/excel_fidelity/*
+!experiments/excel_fidelity/*.py
 worktrees/
 *.log
 *.sqlite3

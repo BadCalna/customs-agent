@@ -9,34 +9,52 @@ import json
 from django.conf import settings
 
 from adapters.engines.protocols import get_engine
+from adapters.engines.reference_bundle import ReferenceBundleError
 
 
 VERSION_FIELDS = ("engine_version", "prompt_version", "rules_version")
 
 
-def current_engine_snapshot(engine=None):
-    engine = engine or get_engine()
+def current_engine_snapshot(engine=None, *, snapshot=None):
     mode = settings.ENGINE_MODE
+    if engine is None:
+        engine = get_engine(snapshot=snapshot) if mode == "skill_openai" else get_engine()
     config = {"engine_mode": mode}
-    if mode == "openai":
+    reference = {}
+    if mode in ("openai", "skill_openai"):
         config.update(api_base=settings.CUSTOMS_AI_API_BASE, model=settings.CUSTOMS_AI_MODEL)
+    if mode == "skill_openai":
+        reference = {"reference": dict(engine.reference_identity)}
+        config.update(timeout=settings.CUSTOMS_AI_TIMEOUT_SECONDS, **reference)
     return {
         "engine_mode": mode,
         "result_mode": "mock" if mode == "mock" else "live",
         **{key: getattr(engine, key, "") for key in VERSION_FIELDS},
+        **reference,
         "config_hash": hashlib.sha256(json.dumps(config, sort_keys=True).encode()).hexdigest(),
     }
 
 
 def snapshot_complete(snapshot):
-    return (isinstance(snapshot, dict)
-            and snapshot.get("engine_mode") in ("mock", "openai")
+    complete = (isinstance(snapshot, dict)
+            and snapshot.get("engine_mode") in ("mock", "openai", "skill_openai")
             and snapshot.get("result_mode") == ("mock" if snapshot["engine_mode"] == "mock" else "live")
             and all(snapshot.get(key) for key in VERSION_FIELDS))
+    if complete and snapshot["engine_mode"] == "skill_openai":
+        from adapters.engines.skill_openai import valid_reference_identity
+
+        return bool(snapshot.get("config_hash")) and valid_reference_identity(snapshot.get("reference"))
+    return complete
 
 
 def engine_matches(run, engine=None):
-    return snapshot_complete(run.engine_snapshot) and run.engine_snapshot == current_engine_snapshot(engine)
+    snapshot = run.engine_snapshot
+    if not snapshot_complete(snapshot) or snapshot["engine_mode"] != settings.ENGINE_MODE:
+        return False
+    try:
+        return snapshot == current_engine_snapshot(engine, snapshot=snapshot)
+    except ReferenceBundleError:
+        return False
 
 
 def result_metadata(run):

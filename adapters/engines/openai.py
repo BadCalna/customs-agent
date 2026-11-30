@@ -39,42 +39,68 @@ def _required_hs(value):
     return parsed
 
 
+def _chat_content(system: str, user: dict, *, max_tokens: int, open_request) -> str:
+    body = json.dumps({
+        "model": settings.CUSTOMS_AI_MODEL,
+        "temperature": 0,
+        "max_tokens": max_tokens,
+        "response_format": {"type": "json_object"},
+        "messages": [
+            {"role": "system", "content": system},
+            {"role": "user", "content": json.dumps(user, ensure_ascii=False)},
+        ],
+    }, ensure_ascii=False).encode("utf-8")
+    req = request.Request(
+        f"{settings.CUSTOMS_AI_API_BASE}/chat/completions", data=body,
+        headers={"Authorization": f"Bearer {settings.CUSTOMS_AI_API_KEY}",
+                 "Content-Type": "application/json"}, method="POST",
+    )
+    try:
+        with open_request(req, timeout=settings.CUSTOMS_AI_TIMEOUT_SECONDS) as response:
+            raw = response.read(65537)
+    except (error.URLError, TimeoutError, OSError):
+        raise EngineTechnicalError("AI 服务暂时不可用") from None
+    if len(raw) > 65536:
+        raise EngineTechnicalError("AI 响应超过上限")
+    try:
+        content = json.loads(raw)["choices"][0]["message"]["content"]
+        if not isinstance(content, str):
+            raise ValueError("completion content is not text")
+        return content
+    except (KeyError, IndexError, TypeError, ValueError):
+        raise EngineTechnicalError("AI 返回了无效的结构化结果") from None
+
+
+class _NoRedirect(request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+class OpenAICompletionModel:
+    """Return raw JSON text for P16/P18's own strict response validators."""
+
+    def complete(self, packet: dict) -> str:
+        return _chat_content(
+            packet["system"], {key: value for key, value in packet.items() if key != "system"},
+            max_tokens=2048, open_request=request.build_opener(_NoRedirect()).open,
+        )
+
+
 class OpenAICompatibleEngine:
     engine_version = "openai-compatible-1"
     prompt_version = "customs-review-1"
     rules_version = RULES_VERSION
 
     def _complete(self, kind, facts):
-        body = json.dumps({
-            "model": settings.CUSTOMS_AI_MODEL,
-            "temperature": 0,
-            "max_tokens": 800,
-            "response_format": {"type": "json_object"},
-            "messages": [
-                {"role": "system", "content": SYSTEM_PROMPT},
-                {"role": "user", "content": json.dumps({"task": kind, "facts": facts}, ensure_ascii=False)},
-            ],
-        }, ensure_ascii=False).encode("utf-8")
-        req = request.Request(
-            f"{settings.CUSTOMS_AI_API_BASE}/chat/completions", data=body,
-            headers={"Authorization": f"Bearer {settings.CUSTOMS_AI_API_KEY}",
-                     "Content-Type": "application/json"}, method="POST",
+        content = _chat_content(
+            SYSTEM_PROMPT, {"task": kind, "facts": facts}, max_tokens=800, open_request=request.urlopen,
         )
         try:
-            with request.urlopen(req, timeout=settings.CUSTOMS_AI_TIMEOUT_SECONDS) as response:
-                raw = response.read(65537)
-        except (error.HTTPError, error.URLError, TimeoutError, OSError) as exc:
-            raise EngineTechnicalError("AI 服务暂时不可用") from exc
-        if len(raw) > 65536:
-            raise EngineTechnicalError("AI 响应超过上限")
-        try:
-            envelope = json.loads(raw)
-            content = envelope["choices"][0]["message"]["content"]
             result = json.loads(content)
             if not isinstance(result, dict):
                 raise ValueError("response is not an object")
-        except (KeyError, IndexError, TypeError, ValueError, json.JSONDecodeError) as exc:
-            raise EngineTechnicalError("AI 返回了无效的结构化结果") from exc
+        except ValueError:
+            raise EngineTechnicalError("AI 返回了无效的结构化结果") from None
         return result
 
     def recommend(self, payload):

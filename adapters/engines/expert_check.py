@@ -68,6 +68,7 @@ from apps.api.schemas import (
     ResultMode,
 )
 
+from .mock import EngineTechnicalError
 from .protocols import ExpertCheckInput, ExpertCheckOutput, ImageFact
 
 ENGINE_VERSION = "expert-check-0.1.0"
@@ -1102,6 +1103,8 @@ class ExpertCheckEngine:
         hs_source: HsLookupSource | None = None,
         history_source: Any = None,
         model: CompletionModel | None = None,
+        raise_model_errors: bool = False,
+        reference_tariff_version: str | None = None,
     ):
         self.elements_source = elements_source if elements_source is not None else DeclarationElementsSource()
         self.tax_source = tax_source if tax_source is not None else TaxRateSource()
@@ -1109,6 +1112,8 @@ class ExpertCheckEngine:
         self.hs_source = hs_source
         self.history_source = history_source
         self.model = model
+        self.raise_model_errors = raise_model_errors
+        self.reference_tariff_version = reference_tariff_version
 
     def _check_frozen_versions(self, payload: ExpertCheckInput) -> None:
         ctx = payload.context
@@ -1320,6 +1325,8 @@ class ExpertCheckEngine:
             raw = self.model.complete(deepcopy(request))
             return _strict_model_json(raw), False
         except Exception:
+            if self.raise_model_errors:
+                raise EngineTechnicalError("专家核查模型调用失败或响应无效") from None
             return None, True
 
     def assemble(
@@ -1349,8 +1356,13 @@ class ExpertCheckEngine:
             if len(v) >= 4
         )
 
-        elements = self._query_elements(validated, resolved_basis, declared_elements)
-        hs = self._query_hs(validated, resolved_basis)
+        tariff_basis = resolved_basis
+        if tariff_basis.empty and self.reference_tariff_version:
+            # A pinned version supports tariff/element review without
+            # inventing a declaration date or applying it to tax/regulatory.
+            tariff_basis = QueryBasis(tariff_version=self.reference_tariff_version)
+        elements = self._query_elements(validated, tariff_basis, declared_elements)
+        hs = self._query_hs(validated, tariff_basis)
         tax = self._query_tax(validated, resolved_basis, resolved_rebate)
         regulatory = self._query_regulatory(validated, resolved_basis, resolved_direction)
         history_ref, history_evidence, history_issues, history_statuses = self._query_history(validated, hidden)
@@ -1410,7 +1422,7 @@ class ExpertCheckEngine:
         rebate_code: str = "",
         declared_elements: Mapping[str, str] | None = None,
     ) -> ExpertCheckOutput:
-        """入口做完整结果自检；任何内部异常或校验失败转为结构化 query_failed，绝不 500。"""
+        """做结果自检；主队列可选择将模型失败交给行级重试。"""
         submitted_hs = ""
         if isinstance(payload, ExpertCheckInput):
             submitted_hs = payload.submitted_hs
@@ -1427,6 +1439,8 @@ class ExpertCheckEngine:
                 declared_elements=declared_elements,
             )
             return assembly.to_output()
+        except EngineTechnicalError:
+            raise
         except ValidationError:
             return _failure_output(
                 submitted_hs,
