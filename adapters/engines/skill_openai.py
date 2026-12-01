@@ -12,7 +12,7 @@ from .openai import OpenAICompletionModel
 from .protocols import CompareInput, CompareOutput, ExpertCheckInput, ExpertCheckOutput, RecommendInput, RecommendOutput
 from .reference_bundle import (
     P23_FILE_MAP, ReferenceBundle, ReferenceBundleConfig, ReferenceBundleError,
-    _RELEASE_ID, _plain_reference_path, _release_path,
+    _RELEASE_ID, _plain_reference_path, _read_release_manifest, _release_path,
 )
 from .skill_precheck import SkillPrecheckAdapter
 from .tool_registry import restrict_tools
@@ -129,7 +129,7 @@ def pin_reference(release_id: str, history_generation: str) -> tuple[ReferenceBu
     return _load_references(None, selection=(release_id, history_generation))
 
 
-def reference_options() -> dict:
+def reference_options() -> tuple[dict[str, str], list[str]]:
     config = _reference_config()
     history_file, history_root, _ = _history_paths(config)
     direct = Path(config.release_dir).expanduser() if config.release_dir else None
@@ -139,13 +139,24 @@ def reference_options() -> dict:
         releases = direct.parent / "releases"
     else:
         releases = None
-    editions = [_release_path(config)[0].name] if releases is None else []
+    editions = {}
     generations = []
     try:
-        if releases is not None:
+        if releases is None:
+            directory, current = _release_path(config)
+            manifest = _read_release_manifest(directory, current=current)
+            editions[manifest["release_id"]] = manifest["snapshot_id"]
+        else:
             _plain_reference_path(releases)
-            editions = sorted(entry.name for entry in releases.iterdir()
-                              if _RELEASE_ID.fullmatch(entry.name) and not entry.is_symlink() and entry.is_dir())
+            for directory in sorted(releases.iterdir()):
+                if not _RELEASE_ID.fullmatch(directory.name):
+                    continue
+                try:
+                    _plain_reference_path(directory)
+                    manifest = _read_release_manifest(directory)
+                except ReferenceBundleError:
+                    continue
+                editions[manifest["release_id"]] = manifest["snapshot_id"]
         _plain_reference_path(history_root)
         archive = history_root / SNAPSHOTS_DIR_NAME
         if archive.exists():
@@ -155,7 +166,7 @@ def reference_options() -> dict:
                                       and not entry.is_symlink() and (entry / history_file.name).is_file()))
     except OSError:
         raise ReferenceBundleError("参考发布目录不可读") from None
-    return {"releases": editions, "history_generations": generations}
+    return editions, generations
 
 
 class _UnavailableRegulatoryStore:

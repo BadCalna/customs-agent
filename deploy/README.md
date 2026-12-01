@@ -183,6 +183,8 @@ docker compose --env-file deploy/.env -f deploy/docker-compose.yml -f deploy/doc
 [{"id":"approved","label":"获准端点","target":"external","auth_mode":"bearer","url":"https://provider.invalid/v1/chat/completions","models":["model-name"]}]
 ```
 
+Studio 连通性探针、候选评测和工作台 Profile 共用端点出网规则。部署环境需能解析登记域名，每次请求均校验解析结果为公网地址，再用通过校验的地址连接。`HTTPS_PROXY` 和 `NO_PROXY` 同时适用于这三条路径。配置代理时，代理需允许 CONNECT 到校验通过的公网地址，TLS 证书按登记域名校验。本机端点直接连接。
+
 ```bash
 docker compose --env-file deploy/.env -f deploy/docker-compose.yml -f deploy/docker-compose.skill-engine.yml -f deploy/docker-compose.engine-studio.yml config --quiet
 docker compose --env-file deploy/.env -f deploy/docker-compose.yml -f deploy/docker-compose.skill-engine.yml -f deploy/docker-compose.engine-studio.yml up -d --build

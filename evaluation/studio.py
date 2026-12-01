@@ -72,7 +72,7 @@ def _recommend_input(case: PrecheckCase) -> RecommendInput:
     )
 
 
-def score_profile(suite: ValidationSuite, engine, *, before_case) -> dict:
+def score_profile(suite: ValidationSuite, engine, *, before_case, execute) -> dict:
     """Use expected answers only for scoring; retain only coded summaries."""
     started = perf_counter()
     bad_cases = []
@@ -83,7 +83,7 @@ def score_profile(suite: ValidationSuite, engine, *, before_case) -> dict:
         expected = set(case.expected_missing)
         expected_gaps += len(expected)
         try:
-            output = engine.recommend(_recommend_input(case))
+            output = execute(engine.recommend, _recommend_input(case))
         except JobTimeoutException:
             raise
         except Exception as exc:
@@ -111,7 +111,7 @@ def score_profile(suite: ValidationSuite, engine, *, before_case) -> dict:
         payload = case_payload(case, fixture_evidence=False)
         payload.context.result_mode = ResultMode.LIVE
         try:
-            output = engine.expert_check(payload)
+            output = execute(engine.expert_check, payload)
         except JobTimeoutException:
             raise
         except Exception as exc:

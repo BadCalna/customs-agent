@@ -16,7 +16,6 @@ from apps.accounts.errors import ApiError
 from apps.agent_debug.errors import DebugError
 from apps.agent_debug.security import endpoints
 from apps.ops_admin.events import audit
-from apps.reference_browser.permissions import scope_allows
 
 from . import jobs, services
 from .contracts import EvaluationIn, ProfileIn, ProviderIn, PublishIn, RollbackIn, RuleIn
@@ -73,16 +72,16 @@ def studio_state(request):
         approved = ()
         unavailable.append("获准端点配置不可用")
     try:
-        references = reference_options()
+        releases, history_generations = reference_options()
     except ReferenceBundleError:
-        references = {"releases": [], "history_generations": []}
+        releases, history_generations = {}, []
         unavailable.append("已发布参考快照不可用")
-    references["releases"] = [value for value in references["releases"] if all(
-        scope_allows(request.user, kind=kind, snapshot_id=value) for kind in ("hs", "note")
-    )]
-    references["history_generations"] = [value for value in references["history_generations"] if (
-        scope_allows(request.user, kind="history", snapshot_id=value)
-    )]
+    references = {
+        "releases": [release_id for release_id, snapshot_id in releases.items()
+                     if services.release_scope_allows(request.user, snapshot_id)],
+        "history_generations": [generation for generation in history_generations
+                                if services.reference_scope_allows(request.user, "history", generation)],
+    }
     try:
         suites = suite_options()
     except ApiError:

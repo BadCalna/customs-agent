@@ -105,11 +105,9 @@ def _tls_context():
 
 @dataclass(frozen=True)
 class ModelConnection:
-    url: str
     model: str
     temperature: float
-    timeout: int
-    credential: Callable[[], str | None]
+    post: Callable[[bytes], bytes]
 
 
 class OpenAICompletionModel:
@@ -125,21 +123,17 @@ class OpenAICompletionModel:
             max_tokens=2048, model=connection.model if connection else None,
             temperature=connection.temperature if connection else 0,
         )
+        if connection:
+            return _message_content(connection.post(body))
         return asyncio.run(self._complete(body))
 
     async def _complete(self, body: bytes) -> str:
-        connection = self.connection
+        timeout = settings.CUSTOMS_AI_TIMEOUT_SECONDS
+        url = f"{settings.CUSTOMS_AI_API_BASE}/chat/completions"
+        endpoint = urlsplit(url)
+        proxy = None if request.proxy_bypass(endpoint.netloc) else request.getproxies().get(endpoint.scheme)
         headers = {"Content-Type": "application/json", "Accept-Encoding": "identity"}
-        if connection:
-            timeout, url, proxy = connection.timeout, connection.url, None
-            key = connection.credential()
-        else:
-            timeout = settings.CUSTOMS_AI_TIMEOUT_SECONDS
-            url = f"{settings.CUSTOMS_AI_API_BASE}/chat/completions"
-            endpoint = urlsplit(url)
-            # Preserve the legacy client's scheme-specific proxy and bypass policy.
-            proxy = None if request.proxy_bypass(endpoint.netloc) else request.getproxies().get(endpoint.scheme)
-            key = settings.CUSTOMS_AI_API_KEY
+        key = settings.CUSTOMS_AI_API_KEY
         if key is not None:
             headers["Authorization"] = f"Bearer {key}"
         raw = bytearray()

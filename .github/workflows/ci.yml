@@ -93,7 +93,11 @@ jobs:
           CUSTOMS_STUDIO_SECRET_HOST_DIR="$RUNNER_TEMP/studio-secrets" \
           CUSTOMS_STUDIO_SUITE_HOST_DIR="$RUNNER_TEMP/studio-suites" \
           docker compose --env-file deploy/.env -f deploy/docker-compose.yml \
-            -f deploy/docker-compose.skill-engine.yml -f deploy/docker-compose.engine-studio.yml config --quiet
+            -f deploy/docker-compose.skill-engine.yml -f deploy/docker-compose.engine-studio.yml config --format json |
+          jq -e '.services["studio-worker"].depends_on |
+            .db.condition == "service_healthy" and
+            .migrate.condition == "service_completed_successfully" and
+            .redis.condition == "service_healthy"' >/dev/null
 
       - name: Load packaged skill without host files
         run: |

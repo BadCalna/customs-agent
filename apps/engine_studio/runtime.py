@@ -6,10 +6,11 @@ import json
 from django.core.exceptions import ValidationError
 
 from adapters.engines.mock import EngineTechnicalError
-from adapters.engines.openai import ModelConnection, OpenAICompletionModel
+from adapters.engines.openai import ModelConnection, OpenAICompletionModel, _status_error
 from adapters.engines.skill_openai import SkillOpenAIEngine
 from apps.agent_debug.errors import DebugError
 from apps.agent_debug.security import get_endpoint, load_secret, open_secret
+from apps.agent_debug.transport import post_completion
 
 from .models import EngineProfile, StudioState
 
@@ -45,15 +46,26 @@ def build_engine(profile: EngineProfile, *, verify=True) -> SkillOpenAIEngine:
     except DebugError:
         raise EngineTechnicalError("Profile 的模型端点不可用", code="provider_endpoint_unavailable") from None
 
-    def authorized_key():
+    def post_model_request(body):
         try:
-            return provider_key(revision)
+            key = provider_key(revision)
         except DebugError:
             raise EngineTechnicalError("Profile 的模型凭据或端点不可用", code="provider_unavailable") from None
+        try:
+            raw, _ = post_completion(endpoint, body, key, timeout=revision.timeout, use_proxy=True)
+        except DebugError as exc:
+            if exc.http_status is not None and not 200 <= exc.http_status < 300:
+                raise _status_error(exc.http_status) from None
+            code, retryable = {
+                "TIMEOUT": ("timeout", True),
+                "RESPONSE_TOO_LARGE": ("response_too_large", True),
+                "ENDPOINT_NOT_ALLOWED": ("provider_endpoint_unavailable", False),
+            }.get(exc.code, ("transport_error", True))
+            raise EngineTechnicalError("Profile 的模型请求失败", code=code, retryable=retryable) from None
+        return raw
 
     model = OpenAICompletionModel(ModelConnection(
-        url=endpoint.url, model=revision.model, temperature=revision.temperature,
-        timeout=revision.timeout, credential=authorized_key,
+        model=revision.model, temperature=revision.temperature, post=post_model_request,
     ))
     engine = SkillOpenAIEngine(
         reference_identity=profile.reference, enabled_tools=profile.enabled_tools, model=model,

@@ -1,4 +1,5 @@
 """Durable Studio work with bounded RQ delivery and fenced completion."""
+from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from functools import partial
 import logging
@@ -14,11 +15,10 @@ from rq.timeouts import JobTimeoutException
 
 from adapters.engines.mock import EngineTechnicalError
 from adapters.engines.reference_bundle import ReferenceBundleError
-from adapters.engines.skill_openai import pin_reference
 from apps.accounts.errors import ApiError
 from apps.agent_debug.connections import probe_body, validate_probe_response
 from apps.agent_debug.errors import DebugError
-from apps.agent_debug.transport import send
+from apps.agent_debug.transport import probe_timeout, send
 from apps.ops_admin.models import AuditRecord
 from apps.ops_admin.mutations import idempotency_key
 from apps.ops_admin.security import digest as ops_digest, opaque, request_id
@@ -122,6 +122,17 @@ def _job_event(job, action, *, code="ok", outcome="success"):
     )
 
 
+def _call_timeout(job):
+    timeout = job.provider.timeout
+    return min(timeout, probe_timeout()) if job.kind == StudioJob.Kind.PROBE else timeout
+
+
+def _probe(provider, timeout):
+    checked = send(provider_endpoint(provider), probe_body(provider.model), provider_key(provider),
+                   timeout=timeout, use_proxy=True)
+    return {"http_status": validate_probe_response(checked, provider.model)}
+
+
 @transaction.atomic
 def _claim(job_id):
     job = StudioJob.objects.select_for_update().filter(pk=job_id).first()
@@ -129,8 +140,7 @@ def _claim(job_id):
         return None
     now = timezone.now()
     job.status, job.token, job.started_at = StudioJob.Status.RUNNING, uuid4(), now
-    duration = settings.RQ_QUEUES[settings.STUDIO_QUEUE_NAME]["DEFAULT_TIMEOUT"]
-    job.lease_until = now + timedelta(seconds=duration + LEASE_GRACE)
+    job.lease_until = now + timedelta(seconds=_call_timeout(job) + LEASE_GRACE)
     job.save(update_fields=["status", "token", "started_at", "lease_until"])
     _job_event(job, "started")
     return job
@@ -165,14 +175,24 @@ def perform(job_id):
     job = _claim(job_id)
     if job is None:
         return
+    timeout = _call_timeout(job)
+    lease_duration = timedelta(seconds=timeout + LEASE_GRACE)
 
     def verify_job():
         actor = get_user_model().objects.filter(pk=job.actor_id, is_active=True).first()
         authorize(actor)
+        now = timezone.now()
         if not StudioJob.objects.filter(pk=job.pk, token=job.token, status=StudioJob.Status.RUNNING,
-                                        lease_until__gt=timezone.now()).exists():
+                                        lease_until__gt=now).update(lease_until=now + lease_duration):
             raise ApiError(409, "studio_fenced", "评测执行权已失效")
         return actor
+
+    # RQ delivers its hard deadline to this thread. Adapter error handling
+    # runs in the pool, so it cannot turn that signal into a row-level error.
+    pool = ThreadPoolExecutor(max_workers=1)
+
+    def execute(call, *args, **kwargs):
+        return pool.submit(call, *args, **kwargs).result()
 
     try:
         actor = verify_job()
@@ -180,15 +200,17 @@ def perform(job_id):
         if provider.provider.archived_at:
             raise ApiError(409, "provider_archived", "该 Provider 已停用")
         if job.kind == StudioJob.Kind.PROBE:
-            checked = send(provider_endpoint(provider), probe_body(provider.model), provider_key(provider))
-            result = {"http_status": validate_probe_response(checked, provider.model)}
+            result = execute(_probe, provider, timeout)
         else:
             suite, fingerprint = load_suite(job.suite_id, job.suite_sha256)
-            profile = job.profile
-            bundle, generation = pin_reference(profile.reference["release_id"], profile.reference["history_generation"])
-            check_reference_scope(actor, bundle, generation)
-            result = score_profile(suite, build_engine(profile), before_case=verify_job)
+            profile = EngineProfile.objects.select_related("provider", "skill", "precheck_prompt", "expert_prompt").get(
+                pk=job.profile_id,
+            )
+            engine = execute(build_engine, profile)
+            check_reference_scope(actor, engine.precheck.bundle, engine.reference_identity["history_generation"])
+            result = score_profile(suite, engine, before_case=verify_job, execute=execute)
             result.update(profile_hash=profile.engine_snapshot["config_hash"], suite_sha256=fingerprint)
+        _finish(job, result)
     except JobTimeoutException:
         _finish(job, {}, "timeout")
         raise
@@ -199,5 +221,5 @@ def perform(job_id):
     except Exception:
         _finish(job, {}, "execution_failed")
         logger.warning("Studio execution failed job_id=%s", job.pk)
-    else:
-        _finish(job, result)
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)

@@ -1,8 +1,12 @@
 import json
 import os
+import signal
+import ssl
+from datetime import timedelta
 from pathlib import Path
 from secrets import token_urlsafe
 from tempfile import TemporaryDirectory
+from threading import Event
 from unittest import skipUnless
 from unittest.mock import patch
 from uuid import uuid4
@@ -15,14 +19,17 @@ from django.test import Client, TestCase, override_settings
 from django.utils import timezone
 from redis import Redis
 from rq import Queue, SimpleWorker
+from rq.timeouts import JobTimeoutException, UnixSignalDeathPenalty
 
+from adapters.engines.openai import OpenAICompletionModel
 from adapters.engines.protocols import get_engine
 from adapters.sources.history_publish import pin_history_output, publish_staging
 from apps.accounts.models import Role
+from apps.agent_debug.errors import DebugError
 from apps.agent_debug.transport import TransportResult
 from apps.engine_studio import jobs
-from apps.engine_studio.models import EngineProfile, ProviderRevision, RuleVersion, StudioJob
-from apps.engine_studio.runtime import provider_key
+from apps.engine_studio.models import EngineProfile, Provider, ProviderRevision, RuleVersion, StudioJob
+from apps.engine_studio.runtime import build_engine, provider_key
 from apps.ops_admin.models import AuditRecord
 from apps.runs.engine_config import current_engine_snapshot
 from apps.runs.models import Run
@@ -35,6 +42,12 @@ from tests.p16_real.test_skill_precheck import payload
 PAGE = "/ops/admin/engine-studio/"
 API = "/api/v1/ops/system/engine-studio"
 ENDPOINT = "https://provider.invalid/v1/chat/completions"
+PUBLIC_ADDRESS = "8.8.8.8"
+
+
+def completion_response(answer):
+    body = json.dumps({"model": "unit-one", "choices": [{"message": {"content": json.dumps(answer)}}]}).encode()
+    return httpx.Response(200, stream=httpx.ByteStream(body))
 
 
 @override_settings(ENGINE_MODE="skill_openai", EXECUTOR_MODE="rq",
@@ -51,7 +64,7 @@ class EngineStudioTests(TestCase):
         directory = TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.root = Path(directory.name).resolve()
-        self.release, _ = release_fixture(self.root, reviewed=True)
+        self.release, self.release_metadata = release_fixture(self.root, reviewed=True)
         history = self.root / "input" / "history_records.json"
         history.parent.mkdir()
         write_json(history, {"schema_version": "p15.history.1",
@@ -77,6 +90,7 @@ class EngineStudioTests(TestCase):
         config = override_settings(STUDIO_SUITE_ROOT=str(self.suites))
         config.enable()
         self.addCleanup(config.disable)
+        self.enterContext(patch("apps.agent_debug.transport._public_address", return_value=PUBLIC_ADDRESS))
         response = self.client.get(PAGE)
         self.assertEqual(response.status_code, 200)
         self.csrf = response.cookies["csrftoken"].value
@@ -136,7 +150,7 @@ class EngineStudioTests(TestCase):
             answer = {"candidates": [{"hs": HS, "evidence_ids": []}] if full else [],
                       "suggested_hs": HS if full and good else None,
                       "missing_facts": [] if full else ["material", "usage"]}
-            return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(answer)}}]})
+            return completion_response(answer)
 
         with model_transport(respond):
             jobs.perform(row["id"])
@@ -217,6 +231,50 @@ class EngineStudioTests(TestCase):
         self.assertEqual(response.status_code, 422)
         self.assertFalse(ephemeral in response.content.decode())
 
+    def test_failed_provider_save_discards_uncommitted_secret_for_debug_errors(self):
+        with patch("apps.engine_studio.services.event", side_effect=DebugError("SECRET_UNAVAILABLE")):
+            response = self.write("/providers", {"name": "合成失败版本", "endpoint_id": "fixture",
+                                                 "model": "unit-one", "api_key": token_urlsafe()})
+        self.assertEqual(response.status_code, 409)
+        self.assertFalse(Provider.objects.exists())
+        self.assertEqual(list(self.secrets.iterdir()), [])
+
+    def test_reference_policy_uses_manifest_snapshot_for_options_and_execution(self):
+        provider = self.provider()
+        rules = self.rules()
+        self.gold_suite()
+
+        def scoped(user, *, kind, snapshot_id, **unused):
+            expected = self.generation if kind == "history" else self.release_metadata["snapshot_id"]
+            return snapshot_id == expected
+
+        with override_settings(REFERENCE_BROWSER_SCOPE_POLICY=scoped):
+            options = self.value(self.client.get(API + "/state"))["references"]
+            self.assertEqual(options, {"releases": [self.release.name], "history_generations": [self.generation]})
+            profile = self.value(self.candidate(provider["id"], rules))
+            done = self.complete_evaluation(profile)
+            self.assertTrue(done["result"].get("qualified"), done)
+            path = f"/profiles/{profile['id']}"
+            job, _ = self.submit_job(path + "/evaluations", {"suite_id": "studio-gold"})
+
+        def unavailable(*args, **kwargs):
+            raise RuntimeError("scope policy unavailable")
+
+        publication = {"evaluation_id": done["id"], "expected_version": 0}
+        with override_settings(REFERENCE_BROWSER_SCOPE_POLICY=unavailable):
+            options = self.value(self.client.get(API + "/state"))["references"]
+            self.assertEqual(options, {"releases": [], "history_generations": []})
+            forbidden = self.value(self.candidate(provider["id"], rules), status=403)
+            self.assertEqual(forbidden["error"]["code"], "snapshot_forbidden")
+            with patch("apps.engine_studio.runtime.post_completion") as outbound:
+                jobs.perform(job["id"])
+                outbound.assert_not_called()
+            self.assertEqual(StudioJob.objects.get(pk=job["id"]).error_code, "snapshot_forbidden")
+            forbidden = self.value(self.write(path + "/publish", publication), status=403)
+            self.assertEqual(forbidden["error"]["code"], "snapshot_forbidden")
+        with override_settings(REFERENCE_BROWSER_SCOPE_POLICY=scoped):
+            self.assertEqual(self.value(self.write(path + "/publish", publication))["active"], profile["id"])
+
     def test_published_profiles_pin_legacy_and_in_flight_runs_and_roll_back(self):
         self.gold_suite()
         provider = self.provider()
@@ -256,13 +314,13 @@ class EngineStudioTests(TestCase):
         self.assertIsNotNone(row_engine(old_run).history_source)
 
         def model_call(request):
-            self.assertEqual(str(request.url), ENDPOINT)
+            self.assertEqual(request.url.host, PUBLIC_ADDRESS)
+            self.assertEqual(request.headers["Host"], "provider.invalid")
             sent = json.loads(request.content)
             self.assertEqual(sent["model"], "unit-one")
             self.assertEqual(sent["temperature"], 0.3)
             self.assertEqual(sent["messages"][0]["content"], "第二版预审规则")
-            return httpx.Response(200, json={"choices": [{"message": {"content":
-                '{"candidates":[],"suggested_hs":null,"missing_facts":["material"]}'}}]})
+            return completion_response({"candidates": [], "suggested_hs": None, "missing_facts": ["material"]})
 
         with model_transport(model_call) as transport:
             output = row_engine(new_run).recommend(payload())
@@ -272,6 +330,95 @@ class EngineStudioTests(TestCase):
         self.assertEqual(rolled_back["active"], first["id"])
         self.assertEqual(current_engine_snapshot(get_engine()), old_run.engine_snapshot)
         self.assertTrue(AuditRecord.objects.filter(event_type="engine_studio.profile.rolled_back").exists())
+
+    def test_profile_probe_and_inference_share_proxy_and_tls_policy(self):
+        revision = self.provider()
+        candidate = self.value(self.candidate(revision["id"], self.rules()))
+        engine = build_engine(EngineProfile.objects.get(pk=candidate["id"]))
+        job, _ = self.submit_job(f"/providers/{revision['id']}/probe")
+        proxy = "http://proxy.invalid:8080"
+        client = httpx.AsyncClient
+        settings_seen = []
+        requests_seen = []
+
+        def respond(request):
+            requests_seen.append(request)
+            if json.loads(request.content).get("stream") is False:
+                return completion_response({"ok": True})
+            return completion_response({"candidates": [], "suggested_hs": None, "missing_facts": ["material"]})
+
+        def offline_client(**options):
+            settings_seen.append(options.copy())
+            options.pop("proxy")
+            return client(transport=httpx.MockTransport(respond), **options)
+
+        with (patch("apps.agent_debug.transport.httpx.AsyncClient", side_effect=offline_client),
+              patch.dict(os.environ, {"HTTPS_PROXY": proxy, "https_proxy": proxy, "NO_PROXY": "", "no_proxy": ""})):
+            jobs.perform(job["id"])
+            engine.recommend(payload())
+            os.environ["NO_PROXY"] = os.environ["no_proxy"] = "provider.invalid"
+            engine.recommend(payload())
+        self.assertEqual(StudioJob.objects.get(pk=job["id"]).result, {"http_status": 200})
+        self.assertEqual([options["proxy"] for options in settings_seen], [proxy, proxy, None])
+        for options in settings_seen[:2]:
+            context = options["verify"]
+            tls = context.wrap_bio(ssl.MemoryBIO(), ssl.MemoryBIO(), server_hostname=PUBLIC_ADDRESS)
+            self.assertEqual(tls.server_hostname, "provider.invalid")
+            self.assertEqual(context.verify_mode, ssl.CERT_REQUIRED)
+            self.assertTrue(context.check_hostname)
+        for sent in requests_seen:
+            self.assertEqual(sent.url.host, PUBLIC_ADDRESS)
+            self.assertEqual(sent.headers["Host"], "provider.invalid")
+            self.assertEqual(sent.extensions["sni_hostname"], "provider.invalid")
+
+    @skipUnless(hasattr(signal, "SIGALRM"), "requires the RQ Unix hard deadline")
+    def test_rq_timeout_during_model_call_terminates_precheck_or_expert(self):
+        suite = self.gold_suite()
+        suite["expert_gold"]["cases"][0]["elements_text"] = "用途：合成试验"
+        write_json(self.suites / "studio-gold.json", suite)
+        revision = self.provider()
+        profile = self.value(self.candidate(revision["id"], self.rules()))
+        for stage in ("precheck", "expert"):
+            with self.subTest(stage=stage):
+                job, _ = self.submit_job(f"/profiles/{profile['id']}/evaluations", {"suite_id": "studio-gold"})
+                entered, release = Event(), Event()
+
+                def complete(packet):
+                    if packet.get("stage", "expert") == stage:
+                        entered.set()
+                        release.wait(4)
+                    return '{"candidates":[],"suggested_hs":null,"missing_facts":["material","usage"]}'
+
+                try:
+                    with (patch.object(OpenAICompletionModel, "complete", side_effect=complete) as model,
+                          self.assertRaises(JobTimeoutException), UnixSignalDeathPenalty(1, JobTimeoutException)):
+                        jobs.perform(job["id"])
+                    self.assertTrue(entered.is_set())
+                    self.assertEqual(model.call_count, 1 if stage == "precheck" else 3)
+                    saved = StudioJob.objects.get(pk=job["id"])
+                    self.assertEqual((saved.status, saved.error_code, saved.result), ("failed", "timeout", {}))
+                finally:
+                    release.set()
+
+    def test_evaluation_renews_short_lease_between_cases(self):
+        revision = self.provider()
+        profile = self.value(self.candidate(revision["id"], self.rules()))
+        job, _ = self.submit_job(f"/profiles/{profile['id']}/evaluations", {"suite_id": "studio-smoke"})
+        started = timezone.now()
+        duration = timedelta(seconds=revision["timeout"] + jobs.LEASE_GRACE)
+
+        def score(suite, engine, *, before_case, execute):
+            self.assertEqual(StudioJob.objects.get(pk=job["id"]).lease_until, started + duration)
+            for seconds in (45, 90):
+                clock.return_value = started + timedelta(seconds=seconds)
+                before_case()
+                self.assertEqual(StudioJob.objects.get(pk=job["id"]).lease_until, clock.return_value + duration)
+            return {"qualified": False}
+
+        with (patch("apps.engine_studio.jobs.timezone.now", return_value=started) as clock,
+              patch("apps.engine_studio.jobs.score_profile", side_effect=score)):
+            jobs.perform(job["id"])
+        self.assertEqual(StudioJob.objects.get(pk=job["id"]).status, "succeeded")
 
     def test_unqualified_or_obsolete_evaluation_cannot_publish(self):
         suite = self.gold_suite()
@@ -310,6 +457,7 @@ class EngineStudioTests(TestCase):
         stale = StudioJob.objects.create(kind=StudioJob.Kind.PROBE, provider_id=revision["id"],
                                        actor=self.user, request_id="lease-test", idempotency_hash="lease-test")
         claimed = jobs._claim(stale.pk)
+        self.assertEqual(claimed.lease_until - claimed.started_at, timedelta(seconds=revision["timeout"] + jobs.LEASE_GRACE))
         StudioJob.objects.filter(pk=stale.pk).update(lease_until=timezone.now())
         jobs.expire_jobs()
         jobs._finish(claimed, {"http_status": 200})

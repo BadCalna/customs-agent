@@ -33,6 +33,13 @@ services:
       file: docker-compose.yml
       service: worker
     command: ["python", "manage.py", "rqworker", "${CUSTOMS_QUEUE_NAME:-customs}-engine-studio"]
+    depends_on:
+      db:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
     environment:
       OPS_DEBUG_SECRET_STORE: /srv/customs-studio-secrets
       CUSTOMS_ENGINE_SUITE_ROOT: /srv/customs-studio-suites

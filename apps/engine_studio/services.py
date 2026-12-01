@@ -8,6 +8,7 @@ from django.core.exceptions import ValidationError
 from django.db import connection, transaction
 from django.db.models import F, Max
 from django.utils import timezone
+from rq.timeouts import JobTimeoutException
 
 from adapters.engines.mock import EngineTechnicalError
 from adapters.engines.reference_bundle import ReferenceBundleError
@@ -92,11 +93,11 @@ def save_provider(request, data, provider_id=None):
                 temperature=data.temperature, timeout=data.timeout, secret_ref=secret_ref, created_by=request.user,
             )
             event(request, "provider.version_created", revision)
-    except DebugError as exc:
-        raise ApiError(409, exc.code.lower(), "端点、模型或凭据不可用") from None
-    except Exception:
+    except Exception as exc:
         if secret_ref and not ProviderRevision.objects.filter(pk=revision_id).exists():
             discard_secret(secret_ref)
+        if isinstance(exc, DebugError):
+            raise ApiError(409, exc.code.lower(), "端点、模型或凭据不可用") from None
         raise
     return revision
 
@@ -138,11 +139,23 @@ def save_rule(request, data, *, restored_from=None):
     return version
 
 
+def reference_scope_allows(user, kind, snapshot_id):
+    try:
+        return scope_allows(user, kind=kind, snapshot_id=snapshot_id)
+    except JobTimeoutException:
+        raise
+    except Exception:
+        return False
+
+
+def release_scope_allows(user, snapshot_id):
+    return all(reference_scope_allows(user, kind, snapshot_id) for kind in ("hs", "note"))
+
+
 def check_reference_scope(user, bundle, generation):
     snapshot_id = bundle.source_metadata["release"]["snapshot_id"]
-    history = bundle.source_metadata["history"]["dataset_id"]
-    if not all(scope_allows(user, kind=kind, snapshot_id=snapshot)
-               for kind, snapshot in (("hs", snapshot_id), ("note", snapshot_id), ("history", generation or history))):
+    history = generation or bundle.source_metadata["history"]["dataset_id"]
+    if not (release_scope_allows(user, snapshot_id) and reference_scope_allows(user, "history", history)):
         raise ApiError(403, "snapshot_forbidden", "所选参考快照不在授权范围")
 
 
