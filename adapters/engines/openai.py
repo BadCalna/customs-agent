@@ -1,5 +1,7 @@
 """OpenAI-compatible assistant. Model text is never treated as verified evidence."""
 import asyncio
+from collections.abc import Callable
+from dataclasses import dataclass
 from functools import lru_cache
 import json
 import re
@@ -45,10 +47,11 @@ def _required_hs(value):
     return parsed
 
 
-def _completion_body(system: str, user: dict, *, max_tokens: int) -> bytes:
+def _completion_body(system: str, user: dict, *, max_tokens: int,
+                     model: str | None = None, temperature: float = 0) -> bytes:
     return json.dumps({
-        "model": settings.CUSTOMS_AI_MODEL,
-        "temperature": 0,
+        "model": settings.CUSTOMS_AI_MODEL if model is None else model,
+        "temperature": temperature,
         "max_tokens": max_tokens,
         "response_format": {"type": "json_object"},
         "messages": [
@@ -100,24 +103,39 @@ def _tls_context():
     return ssl.create_default_context()
 
 
+@dataclass(frozen=True)
+class ModelConnection:
+    model: str
+    temperature: float
+    post: Callable[[bytes], bytes]
+
+
 class OpenAICompletionModel:
     """Return raw JSON text for P16/P18's own strict response validators."""
 
+    def __init__(self, connection: ModelConnection | None = None):
+        self.connection = connection
+
     def complete(self, packet: dict) -> str:
+        connection = self.connection
         body = _completion_body(
             packet["system"], {key: value for key, value in packet.items() if key != "system"},
-            max_tokens=2048,
+            max_tokens=2048, model=connection.model if connection else None,
+            temperature=connection.temperature if connection else 0,
         )
+        if connection:
+            return _message_content(connection.post(body))
         return asyncio.run(self._complete(body))
 
     async def _complete(self, body: bytes) -> str:
         timeout = settings.CUSTOMS_AI_TIMEOUT_SECONDS
         url = f"{settings.CUSTOMS_AI_API_BASE}/chat/completions"
         endpoint = urlsplit(url)
-        # Preserve the urllib client's scheme-specific proxy and bypass policy.
         proxy = None if request.proxy_bypass(endpoint.netloc) else request.getproxies().get(endpoint.scheme)
-        headers = {"Authorization": f"Bearer {settings.CUSTOMS_AI_API_KEY}",
-                   "Content-Type": "application/json", "Accept-Encoding": "identity"}
+        headers = {"Content-Type": "application/json", "Accept-Encoding": "identity"}
+        key = settings.CUSTOMS_AI_API_KEY
+        if key is not None:
+            headers["Authorization"] = f"Bearer {key}"
         raw = bytearray()
         try:
             # Bound the whole request, including a provider that drips bytes

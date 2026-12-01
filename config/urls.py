@@ -19,6 +19,8 @@ from apps.api.demo import (
     workbench_live_index,
 )
 from apps.api.not_implemented import router as pending_router
+from apps.engine_studio.api import router as engine_studio_router
+from apps.engine_studio.pages import studio as engine_studio
 from apps.ops_admin.api import install_ops_error_handlers, router as ops_router
 from apps.ops_admin.catalog import add_api_routers, web_patterns
 from apps.ops_admin.pages import dashboard as ops_dashboard, secret as ops_secret
@@ -54,6 +56,7 @@ install_error_handlers(api_v1)
 install_ops_error_handlers(api_v1)
 ops_manifests = apps.get_app_config('ops_admin').manifests
 api_v1.add_router('ops/system', ops_router)
+api_v1.add_router('ops/system/engine-studio', engine_studio_router)
 add_api_routers(api_v1, ops_manifests)
 api_v1.add_router("", accounts_router)
 api_v1.add_router("", imports_router)
@@ -74,6 +77,7 @@ urlpatterns = [
     path("app/assets/<path:path>", production_asset, name="production-asset"),
     path("admin/", admin.site.urls),
     path("ops/admin/", ops_dashboard, name="ops-admin"),
+    path("ops/admin/engine-studio/", engine_studio, name="engine-studio"),
     path("ops/admin/secret/", ops_secret, name="ops-secret"),
     *web_patterns(ops_manifests),
     path("api/v1/", api_v1.urls),

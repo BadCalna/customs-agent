@@ -7,14 +7,15 @@ import re
 from adapters.sources.history_publish import PublishError, SNAPSHOTS_DIR_NAME, pin_history_output
 from adapters.sources.regulatory_lookup import RegulatorySource, SourceStoreNotConfigured
 
-from .expert_check import ExpertCheckEngine, SYSTEM_PROMPT
+from .expert_check import ExpertCheckEngine
 from .openai import OpenAICompletionModel
 from .protocols import CompareInput, CompareOutput, ExpertCheckInput, ExpertCheckOutput, RecommendInput, RecommendOutput
 from .reference_bundle import (
     P23_FILE_MAP, ReferenceBundle, ReferenceBundleConfig, ReferenceBundleError,
-    _RELEASE_ID, _plain_reference_path, _release_path,
+    _RELEASE_ID, _plain_reference_path, _read_release_manifest, _release_path,
 )
 from .skill_precheck import SkillPrecheckAdapter
+from .tool_registry import restrict_tools
 
 
 def valid_reference_identity(identity) -> bool:
@@ -58,16 +59,29 @@ def _load_pinned(release_dir: Path, history_path: Path, signature: tuple) -> Ref
     return bundle
 
 
-def _load_references(identity: dict | None):
+def _reference_config():
     config = ReferenceBundleConfig.from_env(include_commentary=True)
     if bool(config.release_dir) == bool(config.published_dir) or not config.history_path:
         raise ReferenceBundleError("skill_openai 需要一个已发布 P23 来源及 CUSTOMS_HISTORY_RECORDS_PATH")
+    return config
 
+
+def _history_paths(config):
     history_file = Path(config.history_path).expanduser().absolute()
     direct_generation = history_file.parent.parent.name == SNAPSHOTS_DIR_NAME
     history_root = history_file.parents[2] if direct_generation else history_file.parent
+    return history_file, history_root, direct_generation
+
+
+def _load_references(identity: dict | None, *, selection: tuple[str, str] | None = None):
+    config = _reference_config()
+    history_file, history_root, direct_generation = _history_paths(config)
     current = False
-    if identity is None:
+    if identity is not None:
+        if not valid_reference_identity(identity):
+            raise ReferenceBundleError("Run 参考快照标识无效")
+        selection = (identity["release_id"], identity["history_generation"])
+    if selection is None:
         release_dir, current = _release_path(config)
         try:
             history_dir = history_file.parent if direct_generation else pin_history_output(history_root)
@@ -75,17 +89,17 @@ def _load_references(identity: dict | None):
             raise ReferenceBundleError("P15 历史发布指针不可用") from None
         generation = history_dir.name if history_dir != history_root else ""
     else:
-        if not valid_reference_identity(identity):
-            raise ReferenceBundleError("Run 参考快照标识无效")
+        release_id, generation = selection
+        if not _RELEASE_ID.fullmatch(release_id) or not re.fullmatch(r"[A-Za-z0-9_-]{0,100}", generation):
+            raise ReferenceBundleError("参考发布标识无效")
         if config.published_dir:
-            release_dir = Path(config.published_dir).expanduser() / "releases" / identity["release_id"]
+            release_dir = Path(config.published_dir).expanduser() / "releases" / release_id
         else:
             release_dir = Path(config.release_dir).expanduser()
             if release_dir.name == "current":
-                release_dir = release_dir.parent / "releases" / identity["release_id"]
-            elif release_dir.name != identity["release_id"]:
+                release_dir = release_dir.parent / "releases" / release_id
+            elif release_dir.name != release_id:
                 raise ReferenceBundleError("Run 绑定的 P23 发布版本不可用")
-        generation = identity["history_generation"]
         history_dir = history_root / SNAPSHOTS_DIR_NAME / generation if generation else history_root
     _plain_reference_path(release_dir)
     _plain_reference_path(history_dir)
@@ -102,6 +116,59 @@ def _load_references(identity: dict | None):
     return bundle, generation
 
 
+def identity_for_reference(bundle: ReferenceBundle, generation: str) -> dict:
+    return {
+        "release_id": bundle.bundle_id,
+        "release_fingerprint": bundle.fingerprint,
+        "history_generation": generation,
+        "history_fingerprint": bundle.source_metadata["history"]["fingerprint"],
+    }
+
+
+def pin_reference(release_id: str, history_generation: str) -> tuple[ReferenceBundle, str]:
+    return _load_references(None, selection=(release_id, history_generation))
+
+
+def reference_options() -> tuple[dict[str, str], list[str]]:
+    config = _reference_config()
+    history_file, history_root, _ = _history_paths(config)
+    direct = Path(config.release_dir).expanduser() if config.release_dir else None
+    if config.published_dir:
+        releases = Path(config.published_dir).expanduser() / "releases"
+    elif direct.name == "current":
+        releases = direct.parent / "releases"
+    else:
+        releases = None
+    editions = {}
+    generations = []
+    try:
+        if releases is None:
+            directory, current = _release_path(config)
+            manifest = _read_release_manifest(directory, current=current)
+            editions[manifest["release_id"]] = manifest["snapshot_id"]
+        else:
+            _plain_reference_path(releases)
+            for directory in sorted(releases.iterdir()):
+                if not _RELEASE_ID.fullmatch(directory.name):
+                    continue
+                try:
+                    _plain_reference_path(directory)
+                    manifest = _read_release_manifest(directory)
+                except ReferenceBundleError:
+                    continue
+                editions[manifest["release_id"]] = manifest["snapshot_id"]
+        _plain_reference_path(history_root)
+        archive = history_root / SNAPSHOTS_DIR_NAME
+        if archive.exists():
+            _plain_reference_path(archive)
+            generations.extend(sorted(entry.name for entry in archive.iterdir()
+                                      if re.fullmatch(r"[A-Za-z0-9_-]{1,100}", entry.name)
+                                      and not entry.is_symlink() and (entry / history_file.name).is_file()))
+    except OSError:
+        raise ReferenceBundleError("参考发布目录不可读") from None
+    return editions, generations
+
+
 class _UnavailableRegulatoryStore:
     def load(self):
         raise SourceStoreNotConfigured("绑定的 P23 发布版本未提供监管条件")
@@ -110,24 +177,27 @@ class _UnavailableRegulatoryStore:
 class SkillOpenAIEngine:
     engine_version = "skill-openai-3"
 
-    def __init__(self, *, reference_identity: dict | None = None):
+    def __init__(self, *, reference_identity: dict | None = None, model=None, enabled_tools=None,
+                 skill_content: str | None = None, precheck_prompt: str | None = None,
+                 expert_prompt: str | None = None):
         bundle, generation = _load_references(reference_identity)
-        self.reference_identity = {
-            "release_id": bundle.bundle_id,
-            "release_fingerprint": bundle.fingerprint,
-            "history_generation": generation,
-            "history_fingerprint": bundle.source_metadata["history"]["fingerprint"],
-        }
-        model = OpenAICompletionModel()
-        self.precheck = SkillPrecheckAdapter(model=model, reference_bundle=bundle, workbench_facts=True)
+        self.reference_identity = identity_for_reference(bundle, generation)
+        if enabled_tools is not None:
+            bundle = restrict_tools(bundle, enabled_tools)
+        model = model if model is not None else OpenAICompletionModel()
+        self.precheck = SkillPrecheckAdapter(
+            model=model, reference_bundle=bundle, workbench_facts=True,
+            skill_content=skill_content, system_prompt=precheck_prompt,
+        )
         self.expert = ExpertCheckEngine(
             model=model, hs_source=bundle.hs_source, elements_source=bundle.elements_source,
             tax_source=bundle.tax_source, history_source=bundle.history_source,
             regulatory_source=bundle.regulatory_source or RegulatorySource(_UnavailableRegulatoryStore()),
             raise_model_errors=True, reference_tariff_version=bundle.version,
+            system_prompt=expert_prompt,
         )
         self.history_source = bundle.history_source
-        prompt_hash = hashlib.sha256((self.precheck._prompt + "\0" + SYSTEM_PROMPT).encode()).hexdigest()
+        prompt_hash = hashlib.sha256((self.precheck._prompt + "\0" + self.expert.system_prompt).encode()).hexdigest()
         rules_hash = self.precheck.skill["sha256"]
         self.prompt_version = f"{self.precheck.prompt_version}+{self.expert.prompt_version}:{prompt_hash}"
         self.rules_version = f"{self.precheck.rules_version}+{self.expert.rules_version}:{rules_hash}"

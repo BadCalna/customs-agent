@@ -599,6 +599,21 @@
         "title": "DeleteUser",
         "type": "object"
       },
+      "EvaluationIn": {
+        "additionalProperties": false,
+        "properties": {
+          "suite_id": {
+            "pattern": "^[a-z0-9][a-z0-9_-]{0,99}$",
+            "title": "Suite Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "suite_id"
+        ],
+        "title": "EvaluationIn",
+        "type": "object"
+      },
       "EvidenceEntry": {
         "description": "一条可定位的依据。查询无结果时不生成虚构条款。",
         "properties": {
@@ -2454,6 +2469,15 @@
         "title": "ItemPage",
         "type": "object"
       },
+      "Kind": {
+        "enum": [
+          "skill",
+          "precheck_prompt",
+          "expert_prompt"
+        ],
+        "title": "Kind",
+        "type": "string"
+      },
       "Login": {
         "additionalProperties": false,
         "properties": {
@@ -2699,6 +2723,153 @@
         "title": "PrecheckIn",
         "type": "object"
       },
+      "ProfileIn": {
+        "additionalProperties": false,
+        "properties": {
+          "enabled_tools": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 6,
+            "title": "Enabled Tools",
+            "type": "array"
+          },
+          "expert_prompt": {
+            "format": "uuid",
+            "title": "Expert Prompt",
+            "type": "string"
+          },
+          "history_generation": {
+            "pattern": "^[A-Za-z0-9_-]{1,100}$",
+            "title": "History Generation",
+            "type": "string"
+          },
+          "name": {
+            "maxLength": 80,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "precheck_prompt": {
+            "format": "uuid",
+            "title": "Precheck Prompt",
+            "type": "string"
+          },
+          "provider_revision": {
+            "format": "uuid",
+            "title": "Provider Revision",
+            "type": "string"
+          },
+          "release_id": {
+            "maxLength": 120,
+            "minLength": 1,
+            "title": "Release Id",
+            "type": "string"
+          },
+          "skill": {
+            "format": "uuid",
+            "title": "Skill",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "provider_revision",
+          "release_id",
+          "history_generation",
+          "enabled_tools",
+          "skill",
+          "precheck_prompt",
+          "expert_prompt"
+        ],
+        "title": "ProfileIn",
+        "type": "object"
+      },
+      "ProviderIn": {
+        "additionalProperties": false,
+        "properties": {
+          "api_key": {
+            "anyOf": [
+              {
+                "format": "password",
+                "maxLength": 4096,
+                "type": "string",
+                "writeOnly": true
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Api Key"
+          },
+          "endpoint_id": {
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Endpoint Id",
+            "type": "string"
+          },
+          "model": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Model",
+            "type": "string"
+          },
+          "name": {
+            "maxLength": 80,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "protocol": {
+            "const": "openai_compatible",
+            "default": "openai_compatible",
+            "title": "Protocol",
+            "type": "string"
+          },
+          "temperature": {
+            "default": 0,
+            "maximum": 2,
+            "minimum": 0,
+            "title": "Temperature",
+            "type": "number"
+          },
+          "timeout": {
+            "default": 60,
+            "maximum": 240,
+            "minimum": 1,
+            "title": "Timeout",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "name",
+          "endpoint_id",
+          "model"
+        ],
+        "title": "ProviderIn",
+        "type": "object"
+      },
+      "PublishIn": {
+        "additionalProperties": false,
+        "properties": {
+          "evaluation_id": {
+            "format": "uuid",
+            "title": "Evaluation Id",
+            "type": "string"
+          },
+          "expected_version": {
+            "minimum": 0,
+            "title": "Expected Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "evaluation_id",
+          "expected_version"
+        ],
+        "title": "PublishIn",
+        "type": "object"
+      },
       "Reason": {
         "additionalProperties": false,
         "properties": {
@@ -2780,6 +2951,41 @@
           "message"
         ],
         "title": "ReturnIssueIn",
+        "type": "object"
+      },
+      "RollbackIn": {
+        "additionalProperties": false,
+        "properties": {
+          "expected_version": {
+            "minimum": 0,
+            "title": "Expected Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "expected_version"
+        ],
+        "title": "RollbackIn",
+        "type": "object"
+      },
+      "RuleIn": {
+        "additionalProperties": false,
+        "properties": {
+          "content": {
+            "maxLength": 200000,
+            "minLength": 1,
+            "title": "Content",
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/Kind"
+          }
+        },
+        "required": [
+          "kind",
+          "content"
+        ],
+        "title": "RuleIn",
         "type": "object"
       },
       "RunCreated": {
@@ -4673,6 +4879,467 @@
         "summary": "Dashboard",
         "tags": [
           "系统管理"
+        ]
+      }
+    },
+    "/api/v1/ops/system/engine-studio/jobs": {
+      "get": {
+        "operationId": "apps_engine_studio_api_list_jobs",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "profile",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Profile"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "summary": "List Jobs",
+        "tags": [
+          "引擎调教"
+        ]
+      }
+    },
+    "/api/v1/ops/system/engine-studio/jobs/{job_id}": {
+      "get": {
+        "operationId": "apps_engine_studio_api_read_job",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Job Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "summary": "Read Job",
+        "tags": [
+          "引擎调教"
+        ]
+      }
+    },
+    "/api/v1/ops/system/engine-studio/profiles": {
+      "post": {
+        "operationId": "apps_engine_studio_api_create_profile",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProfileIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "summary": "Create Profile",
+        "tags": [
+          "引擎调教"
+        ]
+      }
+    },
+    "/api/v1/ops/system/engine-studio/profiles/{profile_id}/evaluations": {
+      "post": {
+        "operationId": "apps_engine_studio_api_evaluate_profile",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "profile_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Profile Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EvaluationIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "summary": "Evaluate Profile",
+        "tags": [
+          "引擎调教"
+        ]
+      }
+    },
+    "/api/v1/ops/system/engine-studio/profiles/{profile_id}/export": {
+      "post": {
+        "operationId": "apps_engine_studio_api_export_profile",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "profile_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Profile Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "summary": "Export Profile",
+        "tags": [
+          "引擎调教"
+        ]
+      }
+    },
+    "/api/v1/ops/system/engine-studio/profiles/{profile_id}/publish": {
+      "post": {
+        "operationId": "apps_engine_studio_api_publish_profile",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "profile_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Profile Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PublishIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "summary": "Publish Profile",
+        "tags": [
+          "引擎调教"
+        ]
+      }
+    },
+    "/api/v1/ops/system/engine-studio/providers": {
+      "post": {
+        "operationId": "apps_engine_studio_api_create_provider",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProviderIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "summary": "Create Provider",
+        "tags": [
+          "引擎调教"
+        ]
+      }
+    },
+    "/api/v1/ops/system/engine-studio/providers/{provider_id}": {
+      "delete": {
+        "operationId": "apps_engine_studio_api_archive_provider",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "provider_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Provider Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "summary": "Archive Provider",
+        "tags": [
+          "引擎调教"
+        ]
+      },
+      "put": {
+        "operationId": "apps_engine_studio_api_update_provider",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "provider_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Provider Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProviderIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "summary": "Update Provider",
+        "tags": [
+          "引擎调教"
+        ]
+      }
+    },
+    "/api/v1/ops/system/engine-studio/providers/{revision_id}/probe": {
+      "post": {
+        "operationId": "apps_engine_studio_api_probe_provider",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "revision_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Revision Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "summary": "Probe Provider",
+        "tags": [
+          "引擎调教"
+        ]
+      }
+    },
+    "/api/v1/ops/system/engine-studio/rollback": {
+      "post": {
+        "operationId": "apps_engine_studio_api_rollback_profile",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RollbackIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "summary": "Rollback Profile",
+        "tags": [
+          "引擎调教"
+        ]
+      }
+    },
+    "/api/v1/ops/system/engine-studio/rule-defaults": {
+      "get": {
+        "operationId": "apps_engine_studio_api_rule_defaults",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "summary": "Rule Defaults",
+        "tags": [
+          "引擎调教"
+        ]
+      }
+    },
+    "/api/v1/ops/system/engine-studio/rules": {
+      "post": {
+        "operationId": "apps_engine_studio_api_create_rule",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RuleIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "summary": "Create Rule",
+        "tags": [
+          "引擎调教"
+        ]
+      }
+    },
+    "/api/v1/ops/system/engine-studio/rules/{rule_id}": {
+      "get": {
+        "operationId": "apps_engine_studio_api_read_rule",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "rule_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Rule Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "summary": "Read Rule",
+        "tags": [
+          "引擎调教"
+        ]
+      }
+    },
+    "/api/v1/ops/system/engine-studio/rules/{rule_id}/diff/{other_id}": {
+      "get": {
+        "operationId": "apps_engine_studio_api_diff_rules",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "rule_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Rule Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "other_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Other Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "summary": "Diff Rules",
+        "tags": [
+          "引擎调教"
+        ]
+      }
+    },
+    "/api/v1/ops/system/engine-studio/rules/{rule_id}/restore": {
+      "post": {
+        "operationId": "apps_engine_studio_api_restore_rule",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "rule_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Rule Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "summary": "Restore Rule",
+        "tags": [
+          "引擎调教"
+        ]
+      }
+    },
+    "/api/v1/ops/system/engine-studio/state": {
+      "get": {
+        "operationId": "apps_engine_studio_api_studio_state",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "summary": "Studio State",
+        "tags": [
+          "引擎调教"
         ]
       }
     },

@@ -55,6 +55,7 @@ class PermissionCatalog(models.Model):
             ('view_audit_event', '查看系统审计'), ('view_error_log', '查看异常日志'),
             ('resolve_error_log', '标记异常为已处理'), ('export_audit', '导出系统审计或异常'),
             ('manage_module_registry', '维护模块注册'),
+            ('manage_engine_studio', '调教、评测与发布引擎'),
         ]
 
 

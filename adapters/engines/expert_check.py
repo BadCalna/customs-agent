@@ -1105,6 +1105,7 @@ class ExpertCheckEngine:
         model: CompletionModel | None = None,
         raise_model_errors: bool = False,
         reference_tariff_version: str | None = None,
+        system_prompt: str | None = None,
     ):
         self.elements_source = elements_source if elements_source is not None else DeclarationElementsSource()
         self.tax_source = tax_source if tax_source is not None else TaxRateSource()
@@ -1114,6 +1115,7 @@ class ExpertCheckEngine:
         self.model = model
         self.raise_model_errors = raise_model_errors
         self.reference_tariff_version = reference_tariff_version
+        self.system_prompt = system_prompt if system_prompt is not None else SYSTEM_PROMPT
 
     def _check_frozen_versions(self, payload: ExpertCheckInput) -> None:
         ctx = payload.context
@@ -1315,7 +1317,7 @@ class ExpertCheckEngine:
             "regulatory_outcome": regulatory.outcome.value,
         }
         request = {
-            "system": SYSTEM_PROMPT,
+            "system": self.system_prompt,
             "facts": facts,
             "source_summary": source_summary,
             "history_reference": history_reference,

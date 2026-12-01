@@ -1,5 +1,7 @@
 """Exercise the real transport against a test-only loopback HTTP server."""
+import asyncio
 import json
+import socket
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -7,7 +9,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import pytest
 
 from apps.agent_debug.errors import DebugError
-from apps.agent_debug.security import get_endpoint, serialize_request
+from apps.agent_debug.security import Endpoint, get_endpoint, serialize_request
 from apps.agent_debug.transport import send
 
 
@@ -96,3 +98,26 @@ def test_slow_stream_is_bounded_by_wall_clock(loopback, settings):
     assert time.monotonic() - started < 2
     assert caught.value.code == "TIMEOUT" and caught.value.received
     assert len(requests) == 1
+
+
+@pytest.mark.parametrize("addresses", [
+    ["10.0.0.7"],
+    ["8.8.8.8", "169.254.1.1"],
+    ["::ffff:127.0.0.1"],
+])
+def test_external_target_rejects_non_public_resolution_before_transport(monkeypatch, addresses):
+    endpoint = Endpoint("unit", "https://provider.invalid/v1/chat/completions",
+                        ("debug-model",), "none", "external", "合成端点")
+
+    async def resolved(_loop, host, port, *, type):
+        assert (host, port, type) == ("provider.invalid", 443, socket.SOCK_STREAM)
+        return [(socket.AF_INET6 if ":" in address else socket.AF_INET, type, 0, "", (address, port))
+                for address in addresses]
+
+    def blocked(**_options):
+        pytest.fail("a denied endpoint must not open a client")
+
+    monkeypatch.setattr(asyncio.BaseEventLoop, "getaddrinfo", resolved)
+    monkeypatch.setattr("apps.agent_debug.transport.httpx.AsyncClient", blocked)
+    with pytest.raises(DebugError, match="ENDPOINT_NOT_ALLOWED"):
+        send(endpoint, packet(), use_proxy=True)

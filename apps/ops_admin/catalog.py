@@ -23,7 +23,7 @@ CONTRACTS = {
     }),
 }
 HIGH_RISK = frozenset({'add_user', 'change_user', 'change_business_role', 'disable_user', 'reset_user_password',
-    'delete_user', 'change_group', 'manage_module_registry', 'export_audit', 'resolve_error_log',
+    'delete_user', 'change_group', 'manage_module_registry', 'manage_engine_studio', 'export_audit', 'resolve_error_log',
     'manage_connections', 'view_all_runs', 'view_trace_payload', 'view_history_detail'})
 EVENT_NAME = re.compile(r'[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*){2,4}\Z')
 

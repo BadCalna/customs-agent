@@ -26,6 +26,12 @@ class Command(BaseCommand):
                     dispatch_due()
                 except Exception:
                     logging.getLogger(__name__).error("notification_scan_failed")
+                try:
+                    from apps.engine_studio.jobs import dispatch_pending as dispatch_studio, expire_jobs
+                    expire_jobs()
+                    dispatch_studio()
+                except Exception:
+                    logging.getLogger(__name__).error("engine_studio_scan_failed")
                 if recovered or sent or not options["watch"]:
                     self.stdout.write(f"recovered={recovered} dispatched={sent}")
                     self.stdout.flush()
