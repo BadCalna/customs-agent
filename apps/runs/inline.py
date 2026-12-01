@@ -145,6 +145,8 @@ def _inline_consistent(run):
 
 def _row_history_reference(run, item, engine, *, source=None):
     if run.engine_snapshot.get("engine_mode") == "skill_openai":
+        if engine.history_source is None:
+            return None
         return search_item_history(item, source=engine.history_source)
     return precheck_history_reference(item, source=source)
 

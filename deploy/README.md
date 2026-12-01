@@ -171,6 +171,30 @@ docker compose --env-file deploy/.env -f deploy/docker-compose.yml -f deploy/doc
 
 `CUSTOMS_AI_TIMEOUT_SECONDS` 限制组合引擎单次请求的总时间，包含连接与响应读取。租约失效后，在途 HTTP 调用可能继续到这个上限，结果写回受原租约拦截。联调时可按 `run_id` 和 `attempt_id` 查找 worker 错误码，如 `http_429`、`timeout` 或 `invalid_model_json`。
 
+### 引擎调教与发布
+
+授予运维账号系统权限 `ops_admin.manage_engine_studio` 后，从系统管理进入 `/ops/admin/engine-studio/`。Provider 保存时生成新版本。旧版本引用的密文、规则和 P15/P23 发布目录需要随 Run 保留。
+
+测试部署沿用上节的工作台组合引擎配置。为容器用户 UID 10001 建立权限为 `0700` 的仓库外密文目录，通过 `OPS_DEBUG_MASTER_KEY` 和 `OPS_DEBUG_DATA_KEY` 提供既有的 AES-GCM 密钥。与既有调试模块共用密文时，沿用同一套密钥和存储目录。验证集目录挂载为只读，由运维在仓库外维护。
+
+`OPS_DEBUG_ENDPOINTS` 使用下列结构。页面的请求地址和模型从该登记中选择。实际 API Key 通过 Provider 表单输入。
+
+```json
+[{"id":"approved","label":"获准端点","target":"external","auth_mode":"bearer","url":"https://provider.invalid/v1/chat/completions","models":["model-name"]}]
+```
+
+```bash
+docker compose --env-file deploy/.env -f deploy/docker-compose.yml -f deploy/docker-compose.skill-engine.yml -f deploy/docker-compose.engine-studio.yml config --quiet
+docker compose --env-file deploy/.env -f deploy/docker-compose.yml -f deploy/docker-compose.skill-engine.yml -f deploy/docker-compose.engine-studio.yml up -d --build
+```
+
+`studio-worker` 消费独立的 `customs-engine-studio` RQ 队列。定制业务队列名时，评测队列名沿用该前缀。既有 `dispatcher` 补投尚未送达的任务。登录后按以下顺序验收。
+
+1. 新建 Provider，测试连通。在规则页载入内置 Skill 和两个 Prompt，分别保存版本。
+2. 选定 Provider、P23 发布版、P15 发布代次、工具和规则版本，保存候选 Profile。先运行内置的合成流程验证，核对耗时、分项指标和 Bad Case。
+3. 部署经关务专家复核的 `<id>.json` 验证集。根对象含与文件名一致的 `id`、`label`、`synthetic: false`、`precheck`、`precheck_thresholds` 和 `expert_gold`。预审条目填写 `id`、`name`、可选的商品事实及查询基准、`expected_hs` 和 `expected_missing`。预审阈值填写 `min_accuracy` 和 `min_gap_hit_rate`。专家标注及分项阈值使用 [D-11 金标准契约](../evaluation/expert/README.md)。
+4. 评测候选后，选择达标业务记录发布。新建 Run 核对生效 Profile，并确认发布前排队的 Run 仍使用原版本。首次发布后可回滚到部署默认配置，后续可回到上一线上 Profile。导出候选配置包，在线下审阅后归档到 Git。
+
 ## 5. 启动后检查（逐条做，别跳）
 
 ```bash

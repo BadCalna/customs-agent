@@ -221,6 +221,19 @@ def _strict_probe_response(text) -> bool:
     return isinstance(obj, tuple) and obj == (("ok", True),) and obj[0][1] is True
 
 
+def probe_body(model: str) -> bytes:
+    return serialize_request(model, {"messages": list(_PROBE_MESSAGES), "stream": False})
+
+
+def validate_probe_response(result, model: str) -> int:
+    status = result.http_status
+    if type(status) is not int or not 200 <= status < 300:
+        raise DebugError("PROVIDER_REJECTED", 502)
+    if getattr(result, "model", None) != model or not _strict_probe_response(result.text):
+        raise DebugError("OUTPUT_SCHEMA_INVALID", 502)
+    return status
+
+
 def execute_probe(probe: DebugProbe, *, transport=send) -> DebugProbe | None:
     """Execute one already claimed probe. Never re-send a persisted dispatch marker."""
     # The marker must be committed before transport can run, even if called from an outer transaction.
@@ -240,7 +253,7 @@ def execute_probe(probe: DebugProbe, *, transport=send) -> DebugProbe | None:
                 raise DebugError("CONNECTION_REVOKED")
             endpoint = check_endpoint(connection)
             key = key_for(connection)
-            body = serialize_request(connection.model, {"messages": list(_PROBE_MESSAGES), "stream": False})
+            body = probe_body(connection.model)
         except DebugError as exc:
             if _owns(current, probe, timezone.now()):
                 return _finish(current, connection, status=State.FAILED, error_code=exc.code)
@@ -255,10 +268,7 @@ def execute_probe(probe: DebugProbe, *, transport=send) -> DebugProbe | None:
     try:
         result = transport(endpoint, body, key)
         http_status, received = result.http_status, True
-        if not isinstance(http_status, int) or not 200 <= http_status < 300:
-            raise DebugError("PROVIDER_REJECTED", 502)
-        if getattr(result, "model", None) != connection.model or not _strict_probe_response(result.text):
-            raise DebugError("OUTPUT_SCHEMA_INVALID", 502)
+        validate_probe_response(result, connection.model)
     except DebugError as exc:
         error_code = exc.code if exc.code in MESSAGES else "INTERNAL_ERROR"
         status = State.INTERRUPTED if error_code in {"TIMEOUT", "WORKER_INTERRUPTED"} else State.FAILED

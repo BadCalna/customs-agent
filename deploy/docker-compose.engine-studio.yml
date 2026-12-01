@@ -1,0 +1,48 @@
+# Add after docker-compose.skill-engine.yml. The existing dispatcher scans both queues.
+x-studio-secrets: &studio-secrets
+  type: bind
+  source: ${CUSTOMS_STUDIO_SECRET_HOST_DIR:?请设置 Studio 密文主机目录}
+  target: /srv/customs-studio-secrets
+  bind:
+    create_host_path: false
+
+x-studio-suites: &studio-suites
+  type: bind
+  source: ${CUSTOMS_STUDIO_SUITE_HOST_DIR:?请设置 Studio 验证集主机目录}
+  target: /srv/customs-studio-suites
+  read_only: true
+  bind:
+    create_host_path: false
+
+services:
+  app:
+    environment:
+      OPS_DEBUG_SECRET_STORE: /srv/customs-studio-secrets
+      CUSTOMS_ENGINE_SUITE_ROOT: /srv/customs-studio-suites
+    volumes:
+      - *studio-secrets
+      - *studio-suites
+  worker:
+    environment:
+      OPS_DEBUG_SECRET_STORE: /srv/customs-studio-secrets
+    volumes:
+      - <<: *studio-secrets
+        read_only: true
+  studio-worker:
+    extends:
+      file: docker-compose.yml
+      service: worker
+    command: ["python", "manage.py", "rqworker", "${CUSTOMS_QUEUE_NAME:-customs}-engine-studio"]
+    environment:
+      OPS_DEBUG_SECRET_STORE: /srv/customs-studio-secrets
+      CUSTOMS_ENGINE_SUITE_ROOT: /srv/customs-studio-suites
+    volumes:
+      - <<: *studio-secrets
+        read_only: true
+      - *studio-suites
+      - type: bind
+        source: ${CUSTOMS_REFERENCE_HOST_DIR:?请设置已发布参考资料的主机目录}
+        target: /srv/customs-reference
+        read_only: true
+        bind:
+          create_host_path: false

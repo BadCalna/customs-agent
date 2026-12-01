@@ -187,6 +187,8 @@ RQ_QUEUES = {CUSTOMS_QUEUE_NAME: {
     "URL": os.environ.get("CUSTOMS_REDIS_URL", "redis://127.0.0.1:6379/0"),
     "DEFAULT_TIMEOUT": CUSTOMS_QUEUE_TIMEOUT,
 }}
+STUDIO_QUEUE_NAME = f"{CUSTOMS_QUEUE_NAME}-engine-studio"
+RQ_QUEUES[STUDIO_QUEUE_NAME] = {**RQ_QUEUES[CUSTOMS_QUEUE_NAME], "DEFAULT_TIMEOUT": 1800}
 RQ = {"WORKER_CLASS": "rq.worker.SimpleWorker" if os.name == "nt" else "rq.worker.Worker"}
 SESSION_COOKIE_NAME = os.environ.get("CUSTOMS_SESSION_COOKIE_NAME", "sessionid")
 AUTH_PASSWORD_VALIDATORS = [
@@ -205,7 +207,7 @@ TEST_RUNNER = "config.test_runner.TaskRunner"
 CSRF_FAILURE_VIEW = "apps.accounts.csrf.csrf_failure"
 
 # 运维模块：03 基础数据中心、02 Agent 调试台先装载，01 系统管理最后装载并读取它们的信任清单。
-INSTALLED_APPS += ['apps.reference_browser', 'apps.agent_debug', 'apps.ops_admin']
+INSTALLED_APPS += ['apps.reference_browser', 'apps.agent_debug', 'apps.engine_studio', 'apps.ops_admin']
 MIDDLEWARE.insert(MIDDLEWARE.index('django.contrib.auth.middleware.AuthenticationMiddleware') + 1,
                   'apps.ops_admin.middleware.OpsMiddleware')
 # 清单来自代码，不来自数据库：未在此登记的应用既没有页面入口，也没有 API 路由。
@@ -256,5 +258,6 @@ OPS_DEBUG_ENABLED = os.environ.get('CUSTOMS_OPS_DEBUG_ENABLED') == '1'
 OPS_DEBUG_LIVE_ENABLED = False
 # 连接凭据密文目录必须由部署显式提供（绝对路径、仓库与同步盘之外）；空值即无法保存凭据。
 OPS_DEBUG_SECRET_STORE = os.environ.get('CUSTOMS_OPS_DEBUG_SECRET_STORE', '')
+STUDIO_SUITE_ROOT = os.environ.get("CUSTOMS_ENGINE_SUITE_ROOT", "").strip()
 if OPS_DEBUG_SECRET_STORE and not os.path.isabs(OPS_DEBUG_SECRET_STORE):
     raise ImproperlyConfigured('CUSTOMS_OPS_DEBUG_SECRET_STORE must be an absolute path')
