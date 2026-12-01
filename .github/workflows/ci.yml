@@ -18,6 +18,12 @@ jobs:
     name: Tests (Linux, SQLite)
     runs-on: ubuntu-24.04
     timeout-minutes: 12
+    services:
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379/tcp
+        options: --health-cmd "redis-cli ping" --health-interval 2s --health-retries 15
     env:
       UV_PROJECT_ENVIRONMENT: .venv-customs
       PYTHON_DOTENV_DISABLED: "1"
@@ -62,6 +68,11 @@ jobs:
       - name: Agent debug regression
         run: .venv-customs/bin/python -m pytest -c optional_tests/ops_debug/pytest.ini optional_tests/ops_debug -q
 
+      - name: Engine Studio regression
+        env:
+          STUDIO_TEST_REDIS_URL: redis://127.0.0.1:${{ job.services.redis.ports['6379'] }}/0
+        run: .venv-customs/bin/python manage.py test tests.engine_studio --noinput
+
   runtime-image:
     name: Runtime image (Linux)
     runs-on: ubuntu-24.04
@@ -73,6 +84,20 @@ jobs:
 
       - name: Build runtime image
         run: docker build -f deploy/Dockerfile -t customs-agent:ci .
+
+      - name: Validate Engine Studio Compose configuration
+        run: |
+          cp deploy/.env.example deploy/.env
+          CUSTOMS_PG_PASSWORD="$(openssl rand -hex 24)" \
+          CUSTOMS_REFERENCE_HOST_DIR="$RUNNER_TEMP/studio-reference" \
+          CUSTOMS_STUDIO_SECRET_HOST_DIR="$RUNNER_TEMP/studio-secrets" \
+          CUSTOMS_STUDIO_SUITE_HOST_DIR="$RUNNER_TEMP/studio-suites" \
+          docker compose --env-file deploy/.env -f deploy/docker-compose.yml \
+            -f deploy/docker-compose.skill-engine.yml -f deploy/docker-compose.engine-studio.yml config --format json |
+          jq -e '.services["studio-worker"].depends_on |
+            .db.condition == "service_healthy" and
+            .migrate.condition == "service_completed_successfully" and
+            .redis.condition == "service_healthy"' >/dev/null
 
       - name: Load packaged skill without host files
         run: |

@@ -161,8 +161,19 @@ def get_engine(*, snapshot: dict | None = None) -> Engine:
 
         return OpenAICompatibleEngine()
     if settings.ENGINE_MODE == "skill_openai":
+        from django.apps import apps
+
         from .skill_openai import SkillOpenAIEngine
 
+        if apps.is_installed("apps.engine_studio"):
+            from apps.engine_studio.runtime import active_engine, profile_engine
+
+            if snapshot is None:
+                engine = active_engine()
+                if engine is not None:
+                    return engine
+            elif "profile_id" in snapshot:
+                return profile_engine(snapshot["profile_id"])
         identity = (snapshot.get("reference") or {}) if snapshot is not None else None
         return SkillOpenAIEngine(reference_identity=identity)
     raise RuntimeError(f"未实现的引擎模式：{settings.ENGINE_MODE}")

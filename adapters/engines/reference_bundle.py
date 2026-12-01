@@ -227,14 +227,14 @@ def _dataset(payload: Mapping[str, Any], name: str, require_reviewed: bool) -> d
     return meta
 
 
-def _validate_release(path: Path, *, current: bool, config: ReferenceBundleConfig) -> tuple[dict[str, Any], dict[str, Any]]:
+def _read_release_manifest(path: Path, *, current: bool = False) -> dict[str, Any]:
     release, _ = _read(path / "release.json")
     if release.get("schema_version") != "p23.release.1":
         raise ReferenceBundleError("Unsupported release schema_version")
     release_id = release.get("release_id")
     if not isinstance(release_id, str) or not _RELEASE_ID.fullmatch(release_id) or release_id != path.name:
         raise ReferenceBundleError("release_id does not match release directory")
-    business = _digest(release.get("business_fingerprint"), "business_fingerprint")
+    _digest(release.get("business_fingerprint"), "business_fingerprint")
     fingerprint = _digest(release.get("release_fingerprint"), "release_fingerprint")
     snapshot = _text(release.get("snapshot_id"), "snapshot_id")
     if release_id != f"rel-{snapshot.split('-')[-1]}-{fingerprint[:12]}":
@@ -258,6 +258,13 @@ def _validate_release(path: Path, *, current: bool, config: ReferenceBundleConfi
         for field in ("release_id", "release_fingerprint", "business_fingerprint", "review_status"):
             if meta.get(field) != release.get(field):
                 raise ReferenceBundleError(f".current.json {field} mismatch")
+    return release
+
+
+def _validate_release(path: Path, *, current: bool, config: ReferenceBundleConfig) -> tuple[dict[str, Any], dict[str, Any]]:
+    release = _read_release_manifest(path, current=current)
+    review = release.get("review")
+    business, fingerprint = release["business_fingerprint"], release["release_fingerprint"]
     files = release.get("files")
     required = _REQUIRED | ({"tariff_commentary"} if config.include_commentary else set())
     if not isinstance(files, dict) or not required.issubset(files):

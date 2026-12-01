@@ -310,6 +310,15 @@ def load_secret(ref: str) -> str:
     return value
 
 
+def discard_secret(ref: str) -> None:
+    """Remove a newly generated secret reference whose revision did not commit."""
+    if _REF_RE.fullmatch(ref):
+        try:
+            (_secret_root() / ref).unlink(missing_ok=True)
+        except (DebugError, OSError):
+            pass
+
+
 def serialize_request(model: str, packet: Mapping[str, Any]) -> bytes:
     """Canonicalize the adapter's OpenAI-compatible packet for preview and send."""
     if not isinstance(model, str) or not model or not isinstance(packet, Mapping):

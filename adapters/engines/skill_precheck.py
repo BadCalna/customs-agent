@@ -128,6 +128,13 @@ def _section_rules(text: str, title: str, count: int) -> dict[int, str]:
 def _load_skill(path: Path) -> dict:
     try:
         raw = path.read_bytes()
+    except OSError:
+        raise EngineTechnicalError("预审Skill读取或阶段规则校验失败") from None
+    return parse_skill(raw)
+
+
+def parse_skill(raw: bytes) -> dict:
+    try:
         if len(raw) > 200000:
             raise ValueError("oversized")
         text = raw.decode("utf-8").replace("\r\n", "\n")
@@ -190,7 +197,8 @@ class SkillPrecheckAdapter(PrecheckEngine):
 
     def __init__(self, *, model, reference_bundle: ReferenceBundle,
                  commentary_source: CommentaryReferenceSource | None = None, skill_path=None,
-                 workbench_facts: bool = False):
+                 workbench_facts: bool = False, skill_content: str | None = None,
+                 system_prompt: str | None = None):
         if not isinstance(reference_bundle, ReferenceBundle):
             raise EngineTechnicalError("预审需要显式ReferenceBundle")
         if commentary_source is not None and not isinstance(commentary_source, CommentaryReferenceSource):
@@ -204,8 +212,11 @@ class SkillPrecheckAdapter(PrecheckEngine):
         self.commentary_source = commentary_source
         if self.commentary_source is None and reference_bundle.commentary_source is not None:
             self.commentary_source = CommentaryReferenceSource(source=reference_bundle.commentary_source)
-        self.skill = _load_skill(Path(skill_path)) if skill_path is not None else _default_skill().copy()
-        self._prompt = _default_prompt()
+        if skill_content is not None:
+            self.skill = parse_skill(skill_content.encode("utf-8"))
+        else:
+            self.skill = _load_skill(Path(skill_path)) if skill_path is not None else _default_skill().copy()
+        self._prompt = system_prompt if system_prompt is not None else _default_prompt()
 
     def _input(self, payload):
         try:

@@ -3,6 +3,7 @@
 Constructing an adapter reads local metadata only; it must never call a model.
 Credentials are deliberately excluded: rotating a key does not change results.
 """
+from copy import deepcopy
 import hashlib
 import json
 
@@ -20,6 +21,9 @@ def current_engine_snapshot(engine=None, *, snapshot=None):
     mode = settings.ENGINE_MODE
     if engine is None:
         engine = get_engine(snapshot=snapshot) if mode == "skill_openai" else get_engine()
+    studio_snapshot = getattr(engine, "studio_snapshot", None)
+    if mode == "skill_openai" and isinstance(studio_snapshot, dict):
+        return deepcopy(studio_snapshot)
     config = {"engine_mode": mode}
     reference = {}
     if mode in ("openai", "skill_openai"):

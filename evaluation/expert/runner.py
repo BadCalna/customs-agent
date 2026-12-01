@@ -568,9 +568,7 @@ def build_source_bundle(case: ExpertEvalCase) -> SourceBundle:
     return SourceBundle(engine=engine, model=model)
 
 
-def run_case(case: ExpertEvalCase) -> tuple[ExpertCheckOutput, dict[str, str]]:
-    """执行单条样本，返回完整 `ExpertCheckOutput` 与分项 verdict 映射。"""
-    bundle = build_source_bundle(case)
+def case_payload(case: ExpertEvalCase, *, fixture_evidence=True) -> ExpertCheckInput:
     attributes: dict[str, str] = {
         "direction": case.direction,
     }
@@ -590,9 +588,9 @@ def run_case(case: ExpertEvalCase) -> tuple[ExpertCheckOutput, dict[str, str]]:
             query={"image_id": img.image_id, "source_cell": img.source_cell},
         )
         for img in case.images
-        if img.status == "available"
+        if fixture_evidence and img.status == "available"
     ]
-    payload = ExpertCheckInput(
+    return ExpertCheckInput(
         submitted_hs=case.submitted_hs,
         supplier_tax_rate_raw=case.supplier_tax_rate_raw,
         name=case.name,
@@ -619,8 +617,13 @@ def run_case(case: ExpertEvalCase) -> tuple[ExpertCheckOutput, dict[str, str]]:
             input_hash=hashlib.sha256(case.id.encode("utf-8")).hexdigest(),
         ),
     )
+
+
+def run_case(case: ExpertEvalCase) -> tuple[ExpertCheckOutput, dict[str, str]]:
+    """执行单条样本，返回完整 `ExpertCheckOutput` 与分项 verdict 映射。"""
+    bundle = build_source_bundle(case)
     output = bundle.engine.expert_check(
-        payload,
+        case_payload(case),
         direction=case.direction,
     )
     verdicts = {finding.aspect: finding.verdict.value for finding in output.findings}

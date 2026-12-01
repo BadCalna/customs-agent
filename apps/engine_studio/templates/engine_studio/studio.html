@@ -1,0 +1,155 @@
+{% extends 'ops_admin/base.html' %}
+{% load static %}
+{% block title %}引擎调教与发布 · 关务预审工作台{% endblock %}
+{% block deck %}引擎调教与发布{% endblock %}
+{% block script %}
+<link rel="stylesheet" href="{% static 'engine_studio/studio.css' %}">
+<script type="module" src="{% static 'engine_studio/studio.js' %}"></script>
+{% endblock %}
+{% block mast_tools %}
+<div class="mast-tools"><a href="{% url 'ops-admin' %}">系统管理 ↗</a></div>
+{% endblock %}
+{% block main %}
+<main id="ops-main" class="work-area studio" tabindex="-1">
+  <form hidden>{% csrf_token %}</form>
+  <header class="studio-header">
+    <div>
+      <h1>引擎调教与发布</h1>
+      <p>组合模型、参考工具和规则版本，评测后发布到工作台。</p>
+    </div>
+    <dl class="studio-live">
+      <dt>线上 Profile</dt><dd id="current-profile">读取中…</dd>
+      <dt>上一线上版本</dt><dd id="previous-profile">读取中…</dd>
+    </dl>
+  </header>
+  <nav class="studio-nav" aria-label="引擎调教导航">
+    <a href="#providers" data-view="providers">模型 Provider</a>
+    <a href="#rules" data-view="rules">Skill 与 Prompt</a>
+    <a href="#profiles" data-view="profiles">知识、工具与 Profile</a>
+    <a href="#release" data-view="release">评测与发布</a>
+  </nav>
+  <div class="studio-body">
+    <noscript><p class="feedback" data-tone="error">控制台需要 JavaScript 连接接口。</p></noscript>
+    <p id="config-notice" class="feedback" hidden></p>
+    <p id="studio-feedback" class="feedback" role="status" tabindex="-1" hidden></p>
+    <div id="studio-views" hidden>
+      <section id="providers" class="studio-pane" aria-labelledby="provider-heading">
+        <div class="studio-columns">
+          <div class="studio-sheet">
+            <h2 id="provider-heading">Provider</h2>
+            <div id="provider-list" class="studio-list"></div>
+          </div>
+          <form id="provider-form" class="studio-sheet">
+            <div class="studio-heading"><h2 id="provider-form-title">新增 Provider</h2><button id="provider-reset" type="button" hidden>取消编辑</button></div>
+            <label>名称 <input name="name" maxlength="80" required></label>
+            <div class="studio-field-pair">
+              <label>协议 <select name="protocol"><option value="openai_compatible">OpenAI 兼容</option></select></label>
+              <label>获准端点 <select name="endpoint_id" required></select></label>
+            </div>
+            <label>请求地址 <input name="endpoint_url" readonly></label>
+            <label>模型 <select name="model" required></select></label>
+            <div class="studio-field-pair">
+              <label>温度 <input name="temperature" type="number" min="0" max="2" step="any" value="0" required></label>
+              <label>总超时（秒） <input name="timeout" type="number" min="1" max="240" value="60" required></label>
+            </div>
+            <label id="provider-key-field">API Key <input name="api_key" type="password" maxlength="4096" autocomplete="new-password" spellcheck="false"></label>
+            <p id="key-hint" class="muted small"></p>
+            <div class="studio-actions"><button type="submit" class="primary">保存 Provider 版本</button></div>
+          </form>
+        </div>
+      </section>
+      <section id="rules" class="studio-pane" aria-labelledby="rules-heading" hidden>
+        <div class="studio-columns studio-editor">
+          <div class="studio-sheet">
+            <h2 id="rules-heading">规则版本</h2>
+            <label>规则类型
+              <select id="rule-kind"><option value="skill">预审 Skill</option><option value="precheck_prompt">预审 Prompt</option><option value="expert_prompt">专家核查 Prompt</option></select>
+            </label>
+            <label>历史版本 <select id="rule-version"></select></label>
+            <button id="load-rule" type="button">载入编辑器</button>
+            <button id="restore-rule" type="button">恢复为新版本</button>
+            <button id="rule-default" type="button">载入内置规则</button>
+            <hr>
+            <label>对比版本 <select id="diff-version"></select></label>
+            <button id="compare-rules" type="button">查看 Diff</button>
+          </div>
+          <form id="rule-form" class="studio-sheet">
+            <div class="studio-heading"><h2>规则编辑器</h2><p id="rule-source" class="small muted"></p></div>
+            <label>正文 <textarea id="rule-content" spellcheck="false" name="content" rows="16" maxlength="200000" required></textarea></label>
+            <div class="studio-actions"><button type="submit" class="primary">保存为新版本</button></div>
+          </form>
+        </div>
+        <details id="diff-panel" class="studio-sheet" hidden>
+          <summary>版本差异</summary>
+          <pre id="rule-diff" class="studio-diff"></pre>
+        </details>
+      </section>
+      <section id="profiles" class="studio-pane" aria-labelledby="profile-heading" hidden>
+        <form id="profile-form" class="studio-sheet">
+          <div class="studio-heading">
+            <h2 id="profile-heading">创建候选 Profile</h2>
+            <span class="small muted">同名保存时递增版本号</span>
+          </div>
+          <div class="studio-field-pair">
+            <label>名称 <input name="name" maxlength="80" required></label>
+            <label>Provider 版本 <select name="provider_revision" required></select></label>
+          </div>
+          <fieldset>
+            <legend>已发布知识快照</legend>
+            <div class="studio-field-pair">
+              <label>P23 参考发布版 <select name="release_id" required></select></label>
+              <label>P15 历史参考 <select name="history_generation" required></select></label>
+            </div>
+          </fieldset>
+          <fieldset>
+            <legend>启用的工具</legend>
+            <div id="profile-tools" class="studio-checks"></div>
+          </fieldset>
+          <fieldset>
+            <legend>规则版本</legend>
+            <div class="studio-field-pair studio-three">
+              <label>预审 Skill <select name="skill" required></select></label>
+              <label>预审 Prompt <select name="precheck_prompt" required></select></label>
+              <label>专家核查 Prompt <select name="expert_prompt" required></select></label>
+            </div>
+          </fieldset>
+          <div class="studio-actions"><button type="submit" class="primary">保存候选版本</button></div>
+        </form>
+      </section>
+      <section id="release" class="studio-pane" aria-labelledby="release-heading" hidden>
+        <div class="studio-columns">
+          <form id="evaluation-form" class="studio-sheet">
+            <h2 id="release-heading">候选评测</h2>
+            <label>候选 Profile <select name="profile" required></select></label>
+            <div id="profile-summary" class="studio-meta muted small"></div>
+            <label>验证集 <select name="suite_id" required></select></label>
+            <div class="studio-actions">
+              <button type="submit" class="primary">发起评测</button>
+              <button id="copy-profile" type="button">编辑为下一版</button>
+              <button id="export-profile" type="button">导出配置包</button>
+            </div>
+          </form>
+          <div class="studio-sheet">
+            <h2>线上发布</h2>
+            <label>发布依据 <select id="publish-evaluation"></select></label>
+            <p id="publish-hint" class="muted small">选择已达标的业务评测。</p>
+            <div class="studio-actions">
+              <button id="publish-profile" type="button" class="primary" disabled>设为线上生效版本</button>
+              <button id="rollback-profile" type="button" disabled>回滚到上一版本</button>
+            </div>
+          </div>
+        </div>
+        <div class="studio-sheet">
+          <div class="studio-heading"><h2>评测记录</h2><button id="refresh-jobs" type="button">刷新</button></div>
+          <div id="evaluation-list" class="studio-list"></div>
+        </div>
+        <div id="evaluation-detail" class="studio-sheet" hidden>
+          <div class="studio-heading"><h2>评测结果</h2><p id="result-status" class="small muted"></p></div>
+          <dl id="result-metrics" class="studio-metrics"></dl>
+          <div id="bad-cases"></div>
+        </div>
+      </section>
+    </div>
+  </div>
+</main>
+{% endblock %}

@@ -1,11 +1,15 @@
-"""Defensive HTTP transport used only by the agent debug worker."""
+"""Bounded HTTP transport for approved model endpoints."""
 from __future__ import annotations
 
 import asyncio
+from ipaddress import IPv6Address, ip_address
 import json
 import math
+import socket
+import ssl
 from dataclasses import dataclass
 from typing import Any
+from urllib import request
 
 import httpx
 
@@ -26,7 +30,7 @@ class TransportResult:
     usage: dict[str, int] | None = None
 
 
-def _timeout() -> float:
+def probe_timeout() -> float:
     try:
         value = float(setting("OPS_DEBUG_TIMEOUT_SECONDS", _DEFAULT_TIMEOUT))
     except (TypeError, ValueError):
@@ -70,8 +74,9 @@ def _decode_envelope(raw: bytes, *, expected_model: str, http_status: int) -> tu
     return message["content"], response_model, _safe_usage(envelope.get("usage"))
 
 
-def send(endpoint: Endpoint, body: bytes, key: str | None = None) -> TransportResult:
-    """Send exactly one fixed-protocol request; never follows redirects or proxies."""
+def send(endpoint: Endpoint, body: bytes, key: str | None = None, *,
+         timeout: float | None = None, use_proxy: bool = False) -> TransportResult:
+    """Send one canonical debug request and check the response model."""
     if not isinstance(endpoint, Endpoint) or not isinstance(body, bytes):
         raise DebugError("INVALID_INPUT", 422) from None
     try:
@@ -86,6 +91,15 @@ def send(endpoint: Endpoint, body: bytes, key: str | None = None) -> TransportRe
     canonical = serialize_request(parsed["model"], parsed)
     if canonical != body:
         raise DebugError("INVALID_INPUT", 422) from None
+    raw, status = post_completion(endpoint, body, key, timeout=timeout, use_proxy=use_proxy)
+    text, model, usage = _decode_envelope(raw, expected_model=parsed["model"], http_status=status)
+    # Provider headers can echo credentials and are excluded from the result.
+    return TransportResult(text=text, http_status=status, model=model, usage=usage)
+
+
+def post_completion(endpoint: Endpoint, body: bytes, key: str | None, *,
+                    timeout: float | None = None, use_proxy: bool = False) -> tuple[bytes, int]:
+    """Send one bounded request to an already approved Endpoint."""
     if endpoint.auth_mode == "bearer" and (not isinstance(key, str) or not key):
         raise DebugError("SECRET_UNAVAILABLE", 409) from None
     if endpoint.auth_mode == "none" and key is not None:
@@ -94,18 +108,64 @@ def send(endpoint: Endpoint, body: bytes, key: str | None = None) -> TransportRe
     headers = {"Content-Type": "application/json", "Accept": "application/json", "Accept-Encoding": "identity"}
     if endpoint.auth_mode == "bearer":
         headers["Authorization"] = "Bearer " + key  # key never returned or logged
-    return asyncio.run(_send_once(endpoint, body, headers, parsed["model"]))
+    return asyncio.run(_send_once(endpoint, body, headers, probe_timeout() if timeout is None else timeout, use_proxy))
 
 
-async def _send_once(endpoint, body, headers, expected_model):
-    timeout = _timeout()
+async def _public_address(host: str, port: int) -> str:
+    records = await asyncio.get_running_loop().getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    if not records:
+        raise DebugError("ENDPOINT_UNREACHABLE", 502)
+    addresses = [ip_address(record[4][0]) for record in records]
+    for address in addresses:
+        if isinstance(address, IPv6Address):
+            if address.is_site_local or address.scope_id:
+                raise DebugError("ENDPOINT_NOT_ALLOWED", 409)
+            address = address.ipv4_mapped or address
+        if not address.is_global or address.is_multicast or address.is_reserved:
+            raise DebugError("ENDPOINT_NOT_ALLOWED", 409)
+    return addresses[0].compressed
+
+
+class _ProviderTLSContext(ssl.SSLContext):
+    """Keep the provider's certificate hostname when HTTP CONNECT uses its pinned IP."""
+
+    provider_hostname: str
+
+    def __new__(cls, hostname: str):
+        context = super().__new__(cls, ssl.PROTOCOL_TLS_CLIENT)
+        context.provider_hostname = hostname
+        context.load_default_certs()
+        return context
+
+    def wrap_bio(self, incoming, outgoing, server_side=False, server_hostname=None, session=None):
+        return super().wrap_bio(incoming, outgoing, server_side=server_side,
+                                server_hostname=self.provider_hostname, session=session)
+
+
+async def _send_once(endpoint, body, headers, timeout, use_proxy):
     status = None
     try:
         # A wall-clock deadline bounds connect, headers and slow streaming
         # together; a per-read timeout alone lets a trickling peer hold a slot.
         async with asyncio.timeout(timeout):
-            async with httpx.AsyncClient(timeout=timeout, follow_redirects=False, trust_env=False, http2=False) as client:
-                async with client.stream("POST", endpoint.url, content=body, headers=headers) as response:
+            url = httpx.URL(endpoint.url)
+            proxy, verify, extensions = None, True, {}
+            if endpoint.target == "external":
+                host = url.raw_host.decode("ascii")
+                authority = url.netloc.decode("ascii")
+                address = await _public_address(host, url.port or 443)
+                # TCP and HTTP CONNECT both use the checked address. TLS and
+                # the HTTP Host header use the original approved hostname.
+                if use_proxy and not request.proxy_bypass(authority):
+                    proxy = request.getproxies().get("https")
+                if proxy:
+                    verify = _ProviderTLSContext(host)
+                headers["Host"] = authority
+                extensions["sni_hostname"] = host
+                url = url.copy_with(host=address)
+            async with httpx.AsyncClient(timeout=timeout, follow_redirects=False, trust_env=False, http2=False,
+                                         proxy=proxy, verify=verify) as client:
+                async with client.stream("POST", url, content=body, headers=headers, extensions=extensions) as response:
                     status = response.status_code
                     if status in (401, 403):
                         raise DebugError("AUTH_REJECTED", 502, http_status=status, received=True)
@@ -121,11 +181,8 @@ async def _send_once(endpoint, body, headers, expected_model):
                         if len(raw) + len(chunk) > _MAX_RESPONSE:
                             raise DebugError("RESPONSE_TOO_LARGE", 502, http_status=status, received=True, truncated=True)
                         raw.extend(chunk)
-        text, model, usage = _decode_envelope(raw, expected_model=expected_model, http_status=status)
-        # Do not trust arbitrary response headers to be identifiers: a provider
-        # could echo an authorization value in an otherwise plausible ID.
-        return TransportResult(text=text, http_status=status, model=model, usage=usage)
+        return bytes(raw), status
     except (httpx.TimeoutException, TimeoutError):
         raise DebugError("TIMEOUT", 504, http_status=status, received=status is not None) from None
-    except (httpx.HTTPError, OSError):
+    except (httpx.HTTPError, httpx.InvalidURL, OSError, ValueError):
         raise DebugError("ENDPOINT_UNREACHABLE", 502, http_status=status, received=status is not None) from None

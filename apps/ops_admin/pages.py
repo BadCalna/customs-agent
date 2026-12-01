@@ -24,6 +24,7 @@ _CAPABILITIES = {
     "resolve_error": "resolve_error_log",
     "export": "export_audit",
     "modules": "manage_module_registry",
+    "engine_studio": "manage_engine_studio",
 }
 
 
@@ -51,7 +52,7 @@ def dashboard(request):
     caps["native_groups"] = user.is_staff and caps["groups"] and (
         user.has_perm("auth.view_group") or user.has_perm("auth.change_group")
     )
-    if not any(caps[key] for key in ("dashboard", "accounts", "groups", "audit", "errors")):
+    if not any(caps[key] for key in ("dashboard", "accounts", "groups", "audit", "errors", "engine_studio")):
         return _private(render(request, "ops_admin/access.html", {"state": "forbidden"}, status=403))
     return _private(render(request, "ops_admin/dashboard.html", {
         "caps": caps,

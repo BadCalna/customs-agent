@@ -39,6 +39,7 @@
       {% if caps.audit %}<a class="nav-link" href="#audit" data-section="audit"><span>04</span>审计事件<b aria-hidden="true">↗</b></a>{% endif %}
       {% if caps.errors %}<a class="nav-link" href="#errors" data-section="errors"><span>05</span>异常日志<b aria-hidden="true">↗</b></a>{% endif %}
       {% if caps.dashboard %}<a class="nav-link" href="#modules" data-section="modules"><span>06</span>模块登记<b aria-hidden="true">↗</b></a>{% endif %}
+      {% if caps.engine_studio %}<div class="secondary-nav"><a href="{% url 'engine-studio' %}">引擎调教与发布 ↗</a></div>{% endif %}
       <div id="shared-nav" class="secondary-nav" hidden><p class="section-code">关联工作区 / LINKS</p><div></div></div>
       {% if caps.native_users or caps.native_groups %}
       <div class="secondary-nav">
