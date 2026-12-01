@@ -109,11 +109,17 @@ class SuperuserLoginTests(PermissionFixture):
     def test_readonly_superuser_is_redirected_from_specialized_tools(self):
         self.client.force_login(self.superuser)
         query = f"?task={self.task_a.pk}&version={self.version_a.pk}"
+        cases = (
+            (query + "&next=https://example.invalid/", "/" + query),
+            (query + f"&task={self.task_b.pk}&version={self.version_b.pk}", "/" + query),
+            (f"?task=&version=&task={self.task_a.pk}&version={self.version_a.pk}", "/"),
+        )
         for path in ("/workbench/live/", "/uploads/"):
-            with self.subTest(path=path):
-                response = self.client.get(path + query + "&next=https://example.invalid/")
-                self.assertRedirects(response, "/" + query, fetch_redirect_response=False)
-                self.assertIn("no-store", response["Cache-Control"])
+            for input_query, target in cases:
+                with self.subTest(path=path, query=input_query):
+                    response = self.client.get(path + input_query)
+                    self.assertRedirects(response, target, fetch_redirect_response=False)
+                    self.assertIn("no-store", response["Cache-Control"])
 
     @override_settings(DEBUG=False)
     def test_superuser_with_business_role_keeps_specialized_tools(self):

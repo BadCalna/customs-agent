@@ -70,8 +70,10 @@ def workbench_index(request):
     if request.GET.get("mode") in ("demo", "fixture"):
         return _served_file(WEB_ROOT, "workbench.html")
     # 兼容旧 /workbench/?task=...&version=... 深链：仅透传白名单坐标参数到消息/导出中心。
-    if request.GET.get("task") or request.GET.get("version"):
-        return HttpResponseRedirect(_entry_target(request, "/workbench/live/"))
+    center = "/workbench/live/"
+    target = _entry_target(request, center)
+    if target != center:
+        return HttpResponseRedirect(target)
     return _served_file(WEB_ROOT, "workbench.html", formal=True)
 
 
@@ -125,8 +127,13 @@ def tasks_index(request):
 
 
 def _entry_target(request, path):
-    """Only carry review coordinates between fixed same-site pages."""
-    query = urlencode([(key, request.GET[key]) for key in ("task", "version") if request.GET.get(key)])
+    """Carry only the first value for each coordinate, like URLSearchParams.get()."""
+    coordinates = []
+    for key in ("task", "version"):
+        values = request.GET.getlist(key)
+        if values and values[0]:
+            coordinates.append((key, values[0]))
+    query = urlencode(coordinates)
     return f"{path}?{query}" if query else path
 
 

@@ -5,6 +5,7 @@ export function redirectReadonlyToDesk(user) {
   const source = new URLSearchParams(location.search);
   const query = new URLSearchParams();
   for (const key of ["task", "version"]) {
+    // Match Django's entry redirect: first value wins; a blank first value is omitted.
     const value = source.get(key);
     if (value) query.set(key, value);
   }

@@ -86,9 +86,13 @@ class WorkbenchEntryTests(SimpleTestCase):
                 self.assertEqual(version_only.status_code, 302)
                 self.assertEqual(version_only['Location'], '/workbench/live/?version=V1')
 
-                plain = self.client.get('/workbench/?unrelated=1')
-                self.assertEqual(plain.status_code, 200)
-                plain.close()
+                duplicate = self.client.get('/workbench/?task=T1&task=&version=V1&version=V2')
+                self.assertRedirects(duplicate, '/workbench/live/?task=T1&version=V1', fetch_redirect_response=False)
+
+                for query in ('unrelated=1', 'task=&task=T1'):
+                    plain = self.client.get('/workbench/?' + query)
+                    self.assertEqual(plain.status_code, 200)
+                    plain.close()
 
                 fixture = self.client.get('/workbench/?mode=fixture&task=T1')
                 self.assertEqual(fixture.status_code, 200 if debug else 404)

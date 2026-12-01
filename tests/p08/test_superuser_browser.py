@@ -107,7 +107,10 @@ class SuperuserWorkbenchBrowserTests(LiveServerTestCase):
         admin = make_superuser()
         task = make_task(make_user("legacy-supplier", Role.SUPPLIER), title="旧入口关联任务")
         version = make_version(task, task.supplier)
+        other_task = make_task(task.supplier, title="重复参数不应打开的任务")
+        other_version = make_version(other_task, task.supplier)
         query = f"?task={task.pk}&version={version.pk}"
+        duplicate_query = query + f"&task={other_task.pk}&version={other_version.pk}&next=https://example.invalid/"
 
         with sync_playwright() as p:
             browser = p.chromium.launch(headless=True, channel=os.environ.get("P08_BROWSER_CHANNEL") or None)
@@ -115,7 +118,7 @@ class SuperuserWorkbenchBrowserTests(LiveServerTestCase):
                 page = browser.new_page()
                 for path, form_id in (("/workbench/live/", "#wb-login"), ("/uploads/", "#login")):
                     with self.subTest(path=path):
-                        page.goto(self.live_server_url + path + query + "&next=https://example.invalid/")
+                        page.goto(self.live_server_url + path + duplicate_query)
                         page.wait_for_load_state("networkidle")
                         form = page.locator(form_id)
                         form.get_by_label("账号").fill(admin.username)
