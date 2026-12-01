@@ -5,7 +5,8 @@ const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
 
-const source = fs.readFileSync(path.join(__dirname, "../../web/pages/p06.js"), "utf8")
+const entrySource = fs.readFileSync(path.join(__dirname, "../../web/workspace-entry.js"), "utf8").replace("export function", "function");
+const source = entrySource + fs.readFileSync(path.join(__dirname, "../../web/pages/p06.js"), "utf8")
   .replace(/^import .*;\r?\n/gm, "")
   .replace('const api = createClient({mode:"live"});', "const api = globalThis.TEST_API;");
 

@@ -69,20 +69,64 @@ class SuperuserWorkbenchBrowserTests(LiveServerTestCase):
                 expect(page.locator("#readonly-note")).to_be_visible()
                 expect(page.locator("#task-detail").get_by_role("heading", name=unassigned.title)).to_be_visible()
                 expect(page.locator("#task-list .task-button")).to_have_count(2)
-                for selector in ["#upload-area", "#upload-entry", "#claim-area"]:
+                for selector in ["#upload-area", "#claim-area", "#tool-links"]:
                     expect(page.locator(selector)).to_be_hidden()
                 expect(page.locator('[data-action="submit"], #decision-form, #return-form')).to_have_count(0)
-                page.get_by_role("button", name="退出", exact=True).click()
-                expect(page.locator("#login-form")).to_be_visible()
+                for path in ("/workbench/live/", "/uploads/"):
+                    with self.subTest(path=path):
+                        page.goto(self.live_server_url + path + query + "&next=https://example.invalid/")
+                        expect(page).to_have_url(self.live_server_url + "/" + query)
+                        expect(page.locator("#identity")).to_have_text("超级管理员 · 超管 · 只读")
+                        expect(page.locator("#task-detail").get_by_role("heading", name=unassigned.title)).to_be_visible()
+                        expect(page.locator("#wb-exports, #exports, #claim-panel, #upload-panel")).to_have_count(0)
 
-                business = browser.new_page()
-                business.goto(self.live_server_url + "/login/")
-                self.assertEqual(login(business, operator), 200)
-                expect(business.locator("#identity")).to_contain_text("业务员")
-                expect(business.locator("#readonly-note")).to_be_hidden()
-                expect(business.locator("#claim-area")).to_be_visible()
-                expect(business.locator("#task-list .task-button")).to_have_count(1)
-                expect(business.locator("#task-list .task-button").first).to_contain_text(assigned.title)
+                page.get_by_role("button", name="退出", exact=True).click()
+                expect(page).to_have_url(self.live_server_url + "/login/")
+                expect(page.locator("#login-form")).to_be_visible()
+                self.assertEqual(page.request.get(self.live_server_url + "/api/v1/me").status, 401)
+                self.assertEqual(login(page, operator), 200)
+                expect(page.locator("#identity")).to_contain_text(f"{operator.display_name or operator.username} · 业务员")
+                expect(page.locator("#readonly-note")).to_be_hidden()
+                expect(page.locator("#claim-area")).to_be_visible()
+                expect(page.locator("#task-list .task-button")).to_have_count(1)
+                expect(page.locator("#task-list .task-button").first).to_contain_text(assigned.title)
+                for name, heading in (("运行与导出", "运行与导出"), ("上传与认领", "Excel 上传与认领")):
+                    with self.subTest(tool=name):
+                        page.get_by_role("navigation", name="专项工具").get_by_role("link", name=name).click()
+                        expect(page.get_by_role("heading", name=heading, exact=True)).to_be_visible()
+                        if name == "上传与认领":
+                            expect(page.locator("#claim-panel")).to_be_visible()
+                        page.get_by_role("link", name="返回作业台").click()
+                        expect(page.locator("#claim-area")).to_be_visible()
+            finally:
+                browser.close()
+
+    def test_readonly_superuser_can_sign_in_through_either_specialized_entry(self):
+        from playwright.sync_api import expect, sync_playwright
+
+        admin = make_superuser()
+        task = make_task(make_user("legacy-supplier", Role.SUPPLIER), title="旧入口关联任务")
+        version = make_version(task, task.supplier)
+        query = f"?task={task.pk}&version={version.pk}"
+
+        with sync_playwright() as p:
+            browser = p.chromium.launch(headless=True, channel=os.environ.get("P08_BROWSER_CHANNEL") or None)
+            try:
+                page = browser.new_page()
+                for path, form_id in (("/workbench/live/", "#wb-login"), ("/uploads/", "#login")):
+                    with self.subTest(path=path):
+                        page.goto(self.live_server_url + path + query + "&next=https://example.invalid/")
+                        page.wait_for_load_state("networkidle")
+                        form = page.locator(form_id)
+                        form.get_by_label("账号").fill(admin.username)
+                        form.get_by_label("密码").fill(PASSWORD)
+                        form.get_by_role("button", name="登录", exact=True).click()
+                        expect(page).to_have_url(self.live_server_url + "/" + query)
+                        expect(page.locator("#identity")).to_have_text("超级管理员 · 超管 · 只读")
+                        expect(page.locator("#task-detail").get_by_role("heading", name=task.title)).to_be_visible()
+                        expect(page.locator("#tool-links")).to_be_hidden()
+                        page.get_by_role("button", name="退出", exact=True).click()
+                        expect(page).to_have_url(self.live_server_url + "/login/")
             finally:
                 browser.close()
 
@@ -149,6 +193,7 @@ class SuperuserWorkbenchBrowserTests(LiveServerTestCase):
                 expect(page).to_have_url(readonly_list)
                 expect(page.get_by_role("heading", name="全部审核任务")).to_be_visible(timeout=load_timeout)
                 expect(page.get_by_text("超管 · 只读", exact=True)).to_be_visible()
+                expect(page.get_by_role("link", name="站内消息")).to_have_count(0)
                 expect(page.locator(rows)).to_have_count(2)
                 expect(page.locator(rows).filter(has_text=task_b.title)).to_be_visible()
                 expect(page.locator(writes)).to_have_count(0)

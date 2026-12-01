@@ -105,6 +105,29 @@ class SuperuserLoginTests(PermissionFixture):
         self.assertIn(b"/app/assets/production.js", b"".join(page.streaming_content))
         self.assertRedirects(self.client.get("/login/"), "/", fetch_redirect_response=False)
 
+    @override_settings(DEBUG=False)
+    def test_readonly_superuser_is_redirected_from_specialized_tools(self):
+        self.client.force_login(self.superuser)
+        query = f"?task={self.task_a.pk}&version={self.version_a.pk}"
+        for path in ("/workbench/live/", "/uploads/"):
+            with self.subTest(path=path):
+                response = self.client.get(path + query + "&next=https://example.invalid/")
+                self.assertRedirects(response, "/" + query, fetch_redirect_response=False)
+                self.assertIn("no-store", response["Cache-Control"])
+
+    @override_settings(DEBUG=False)
+    def test_superuser_with_business_role_keeps_specialized_tools(self):
+        self.superuser.role = Role.OPERATOR
+        self.superuser.save(update_fields=["role"])
+        self.client.force_login(self.superuser)
+        for path in ("/workbench/live/", "/uploads/"):
+            with self.subTest(path=path):
+                response = self.client.get(path)
+                try:
+                    self.assertEqual(response.status_code, 200)
+                finally:
+                    response.close()
+
     def test_staff_only_session_still_redirected_to_login(self):
         staff = make_user("staff_only", "")
         staff.is_staff = True
