@@ -114,7 +114,7 @@
               WORKSPACE ACCESS
             </p>
             <h1 id="login-heading">登录工作台</h1>
-            <p class="access-intro">使用分配的业务账号，处理单证预审与人工复核。</p>
+            <p class="access-intro">业务账号在此处理单证预审与复核；未分配业务角色的超管也可登录，只读查看任务。</p>
             <form id="login-form" method="post" action="/login/">
               <label for="username">账号</label>
               <input
@@ -123,7 +123,7 @@
                 autocomplete="username"
                 autocapitalize="none"
                 spellcheck="false"
-                placeholder="输入业务账号"
+                placeholder="输入账号"
                 required
               />
               <label for="password">密码</label>
@@ -157,7 +157,10 @@
               </button>
             </form>
             <noscript><p class="error">请启用 JavaScript 后重新打开此页以登录。</p></noscript>
-            <p class="access-help">还没有账号，或忘记密码？请联系业务管理员。</p>
+            <div class="access-help">
+              <p>管理账号与权限？<a href="/admin/login/">前往管理后台</a></p>
+              <p>没有账号或忘记密码？请联系管理员。</p>
+            </div>
           </div>
         </section>
       </div>

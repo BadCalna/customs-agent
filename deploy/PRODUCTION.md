@@ -6,7 +6,7 @@
 
 - 公司批准用于真实单证的 AI 服务地址、模型名和接口协议。当前代码支持 OpenAI 兼容的 `/chat/completions`；若服务协议不同，需要先适配并完成验收。
 - 服务器的 Linux 发行版、CPU 架构、Docker/Compose 版本、域名、证书和现有反向代理配置。
-- 真实供应商、业务员、专家账号的开通与任务归属策略。不要使用 `seed_demo` 账号处理真实业务。
+- 真实供应商、业务员、专家账号的开通与任务归属策略。不要使用 `seed_demo` 账号处理真实业务。超管要在目标环境实际使用的数据库中通过 `createsuperuser` 创建；保留空业务角色即可从 `/login/` 进入只读工作台，管理账号及权限请使用 `/admin/`。
 - 数据分级、模型服务的数据留存与传输边界、备份目的地和故障值班人。
 
 密钥只写入服务器上的 `deploy/.env`，文件权限设为 `0600`，不得提交到 Git。`CUSTOMS_AI_API_BASE` 填 OpenAI 兼容服务的 API 根路径（例如以 `/v1` 结尾），`CUSTOMS_AI_MODEL` 填实际模型名，`CUSTOMS_AI_API_KEY` 填该环境专用密钥。HTTP 内网模型服务需显式设置 `CUSTOMS_AI_ALLOW_HTTP=1`。

@@ -23,6 +23,7 @@ function workspaceDestination() {
 function message(error) {
   if (error?.status === 401 || error?.code === "invalid_credentials") return "账号或密码不正确，请检查后重试。";
   if (error?.code === "csrf_failed") return "登录校验已失效，请刷新页面后重新登录。";
+  if (error?.code === "role_missing") return "当前账号尚未分配业务角色。若要管理账号与权限，请前往管理后台；业务人员请联系管理员分配角色。";
   if (error?.status === 403) return "当前账号无法访问工作台，请联系业务管理员。";
   if (error?.status === 429) return "尝试次数较多，请稍后再登录。";
   if (!error?.status) return "未能连接到服务，请检查网络后重试。";

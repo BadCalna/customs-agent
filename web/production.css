@@ -529,6 +529,9 @@ select option {
   font-size: 0.81rem;
   line-height: 1.65;
 }
+.access-help p + p {
+  margin-top: 5px;
+}
 #login-form {
   display: flex;
   flex-direction: column;
@@ -629,6 +632,19 @@ select option {
 .workspace-title > p span {
   color: var(--flag);
   padding: 0 0.3em;
+}
+.readonly-note {
+  grid-column: 1/-1;
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--accent);
+  border-radius: var(--curve);
+  background: var(--soft);
+  color: var(--ink);
+  padding: 10px 14px;
+  font-size: 0.88rem;
+}
+.readonly-note a {
+  margin-inline-start: 0.6em;
 }
 .queue-pane,
 .content > section,

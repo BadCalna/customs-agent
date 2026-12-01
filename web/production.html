@@ -65,6 +65,9 @@
             人工复核
           </p>
         </div>
+        <p id="readonly-note" class="readonly-note" hidden>
+          当前为超管只读视图。可查看全部任务，但不能代替业务人员处理。<a href="/admin/">前往管理后台</a>
+        </p>
         <aside class="queue-pane" aria-labelledby="queue-heading">
           <div class="section-heading">
             <div>
@@ -170,7 +173,7 @@
             运行与导出
             <span aria-hidden="true">↗</span>
           </a>
-          <a href="/uploads/">
+          <a id="upload-entry" href="/uploads/">
             上传与认领
             <span aria-hidden="true">↗</span>
           </a>
