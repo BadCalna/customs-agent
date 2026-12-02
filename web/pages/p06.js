@@ -1,5 +1,6 @@
 import {createClient} from "../api.js";
 import {createRunProgress} from "../components/run-progress.js";
+import {redirectReadonlyToDesk} from "../workspace-entry.js";
 const api = createClient({mode:"live"});
 const $ = (s) => document.querySelector(s);
 const esc = (v) => String(v ?? "").replace(/[&<>"']/g, x => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[x]));
@@ -181,7 +182,16 @@ async function upload(confirmDuplicate=false){
     busy=false;$("#upload-submit").disabled=false;$("#confirm-duplicate").disabled=false;
   }
 }
-$("#login").addEventListener("submit",e=>{e.preventDefault();guarded(async()=>{const f=new FormData(e.target);me=await api.login(f.get("username"),f.get("password"));identity();notice("已登录");await refresh();const requested=new URL(location.href).searchParams.get("task");if(requested)await openTask(requested);});});
+async function openSession(showLoginNotice=false){
+  if(redirectReadonlyToDesk(me))return;
+  identity();
+  if(!me)return;
+  if(showLoginNotice)notice("已登录");
+  await refresh();
+  const requested=new URL(location.href).searchParams.get("task");
+  if(requested)await openTask(requested);
+}
+$("#login").addEventListener("submit",e=>{e.preventDefault();guarded(async()=>{const f=new FormData(e.target);me=await api.login(f.get("username"),f.get("password"));await openSession(true);});});
 $("#logout").onclick=()=>guarded(async()=>{await api.logout();me=null;identity();notice("已退出");});
 $("#refresh").onclick=()=>guarded(async()=>{await refresh();if(task)await openTask(task.task_id,version);});
 $("#rerun").onclick=()=>guarded(async()=>{if(!task?.precheck_allowed||busy)return;const tid=task.task_id,vid=version;rerunIntent||={key:crypto.randomUUID(),revision:task.revision};$("#rerun").disabled=true;try{await api.startPrecheck(vid,{revision:rerunIntent.revision},rerunIntent.key);rerunIntent=null;notice("已登记新一轮预审，前次结果保留为历史。");await openTask(tid,vid);}finally{$("#rerun").disabled=false;}});
@@ -193,4 +203,4 @@ $("#cancel-duplicate").onclick=()=>{invalidateUploadIntent();notice("已取消�
 $("#file").onchange=invalidateUploadIntent;
 $("#upload-target").onchange=invalidateUploadIntent;
 document.addEventListener("click",e=>{const b=e.target.closest("[data-task],[data-version],[data-item],[data-claim],[data-export]");if(!b)return;guarded(async()=>{if(b.dataset.export){await exportResult(b.dataset.export);}else if(b.dataset.task)await openTask(b.dataset.task);else if(b.dataset.version)await openVersion(b.dataset.version);else if(b.dataset.item)await openItem(b.dataset.item);else {const id=b.dataset.claim;if(!claimKeys.has(id))claimKeys.set(id,crypto.randomUUID());await api.claimTask(id,claimKeys.get(id));notice("认领成功，已授予该任务访问权限");await refresh();await openTask(id);}});});
-guarded(async()=>{me=await api.me();identity();if(me){await refresh();const requested=new URL(location.href).searchParams.get("task");if(requested)await openTask(requested);}});
+guarded(async()=>{me=await api.me();await openSession();});

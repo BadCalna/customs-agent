@@ -65,6 +65,9 @@
             人工复核
           </p>
         </div>
+        <p id="readonly-note" class="readonly-note" hidden>
+          当前为超管只读视图。可查看全部任务，但不能代替业务人员处理。<a href="/admin/">前往管理后台</a>
+        </p>
         <aside class="queue-pane" aria-labelledby="queue-heading">
           <div class="section-heading">
             <div>
@@ -165,7 +168,7 @@
           <i>/</i>
           业务作业区
         </span>
-        <nav aria-label="专项工具">
+        <nav id="tool-links" aria-label="专项工具" hidden>
           <a href="/workbench/live/">
             运行与导出
             <span aria-hidden="true">↗</span>

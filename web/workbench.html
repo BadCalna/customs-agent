@@ -1276,7 +1276,7 @@ function shell(role, active, crumbs, body, opts={}){
           <span class="demo-chip"><i></i>${modeLabel()}</span>
           ${opts.actions||''}
           ${LIVE?`<button class="btn sm" data-act="reload-live">刷新数据</button><button class="btn sm" data-act="logout-live">退出登录</button>`:`<button class="btn sm ghost prod-btn" data-act="toggle-prod">切换预览</button>`}
-          ${LIVE?`<a class="icon-btn" href="/workbench/live/" data-act="open-notifications" title="消息 / 进度 / 导出中心" aria-label="站内消息">${svg('bell',15)}</a>`
+          ${LIVE?(role==='readonly'?'':`<a class="icon-btn" href="/workbench/live/" data-act="open-notifications" title="消息 / 进度 / 导出中心" aria-label="站内消息">${svg('bell',15)}</a>`)
             :`<button class="icon-btn" data-act="open-notifications" title="通知（原型未实现）" aria-label="站内消息">${svg('bell',15)}<span class="dot"></span></button>`}
           ${LIVE?'':`<button class="icon-btn" data-act="switch-role" title="切换角色" aria-label="切换角色">${svg('users',15)}</button>`}
         </div>

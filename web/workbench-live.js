@@ -8,6 +8,7 @@ import {renderCommodityList} from './components/commodity-list.js';
 import {renderCommodityCard} from './components/commodity-card.js';
 import {createReviewActions} from './components/review-actions.js';
 import {createMessageList} from './components/message-list.js';
+import {redirectReadonlyToDesk} from './workspace-entry.js';
 
 /** Bind P11 to immutable review scope; browsing a commodity never replaces an expert draft. */
 export function createWorkbenchReview({host, client, getContext, getUser, getSession, refreshTask}) {
@@ -222,6 +223,7 @@ export async function mountWorkbench(root) {
     finally{if(alive&&ticket===session&&context){submitting=false;render(context.store.get());}}
   }
   async function workspace() {
+    if (redirectReadonlyToDesk(user)) return;
     reset();const ticket=session;
     root.innerHTML=`<header class="wb-header"><h1>运行与导出</h1><a href="/" id="wb-home">返回作业台</a><span>${esc(user.display_name||user.username)} · ${esc(user.role_label||user.role)}</span><a href="/uploads/">上传 / 认领</a><button class="btn" id="wb-messages-toggle" aria-expanded="false" aria-controls="wb-messages">消息 <span id="wb-messages-count" class="p19-badge">0</span></button><button class="btn" id="wb-logout">退出</button></header>
       <section id="wb-messages" hidden></section>

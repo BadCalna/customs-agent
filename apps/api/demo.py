@@ -13,7 +13,7 @@ Django 开发服务器只会自动服务 app 内部的 ``static/`` 目录，而�
 查看组件形状；接口是否可用以 live 端点的响应为准。
 
 正式 /workbench/ 与 /uploads/ 以及 /workbench/assets/ 白名单不依赖 DEBUG；
-页面不包含账号或业务资料，所有数据和写动作仍由 session API 校验。
+页面不包含账号或业务资料，所有数据和写动作仍由 session API 校验；只读超管访问上传或导出中心时回到主工作台。
 原型/fixture 入口继续只在开发模式提供。
 """
 from pathlib import Path
@@ -23,6 +23,8 @@ from django.conf import settings
 from django.http import FileResponse, Http404, HttpResponseRedirect
 from django.views.decorators.cache import never_cache
 from django.views.decorators.csrf import ensure_csrf_cookie
+
+from apps.accounts.permissions import is_readonly_superuser
 
 WEB_ROOT = Path(settings.BASE_DIR) / "web"
 FIXTURE_ROOT = Path(settings.BASE_DIR) / "contracts" / "fixtures"
@@ -68,20 +70,25 @@ def workbench_index(request):
     if request.GET.get("mode") in ("demo", "fixture"):
         return _served_file(WEB_ROOT, "workbench.html")
     # 兼容旧 /workbench/?task=...&version=... 深链：仅透传白名单坐标参数到消息/导出中心。
-    if request.GET.get("task") or request.GET.get("version"):
-        return HttpResponseRedirect(_entry_target(request, "/workbench/live/"))
+    center = "/workbench/live/"
+    target = _entry_target(request, center)
+    if target != center:
+        return HttpResponseRedirect(target)
     return _served_file(WEB_ROOT, "workbench.html", formal=True)
 
 
+@never_cache
 def workbench_live_index(request):
     """消息 / 进度 / 导出中心（D1=B 双页分工独立入口，不依赖 DEBUG）。"""
+    if is_readonly_superuser(request.user):
+        return HttpResponseRedirect(_entry_target(request, "/"))
     return _served_file(WEB_ROOT, "workbench-live.html", formal=True)
 
 
 # Public static resources contain no data or demo accounts. APIs still enforce session/object scope.
 WORKBENCH_ASSETS = frozenset((
     "components/message-list.js", "styles/messages.css",
-    "api.js", "state.js", "workbench-context.js", "workbench-live.js", "styles.css",
+    "api.js", "state.js", "workbench-context.js", "workbench-live.js", "workspace-entry.js", "styles.css",
     "components/task-list.js", "components/run-progress.js", "components/export-actions.js",
     "components/commodity-list.js", "components/commodity-card.js", "components/hs-comparison.js",
     "components/review-actions.js", "styles/commodity.css", "styles/review-actions.css",
@@ -106,8 +113,11 @@ def demo_fixture(request, path: str):
     return _served_file(FIXTURE_ROOT, path)
 
 
+@never_cache
 def upload_index(request):
     """P06 真实上传与认领入口，仅 live API（正式入口，不依赖 DEBUG）。"""
+    if is_readonly_superuser(request.user):
+        return HttpResponseRedirect(_entry_target(request, "/"))
     return _served_file(WEB_ROOT, "pages/p06.html", formal=True)
 
 
@@ -117,14 +127,18 @@ def tasks_index(request):
 
 
 def _entry_target(request, path):
-    """Only carry review coordinates between the two fixed same-site pages."""
-    query = urlencode([(key, request.GET[key]) for key in ("task", "version") if request.GET.get(key)])
+    """Carry only the first value for each coordinate, like URLSearchParams.get()."""
+    coordinates = []
+    for key in ("task", "version"):
+        values = request.GET.getlist(key)
+        if values and values[0]:
+            coordinates.append((key, values[0]))
+    query = urlencode(coordinates)
     return f"{path}?{query}" if query else path
 
 
 def _has_business_session(request):
     from apps.accounts.models import Role
-    from apps.accounts.permissions import is_readonly_superuser
 
     user = request.user
     return user.is_authenticated and (user.role in Role.values or is_readonly_superuser(user))

@@ -77,7 +77,11 @@ async function guarded(action) {
 }
 
 function showSession() {
-  $("#identity").textContent = state.me ? `${state.me.display_name || state.me.username} · ${state.me.role_label}` : "";
+  const readonly = state.me?.is_readonly === true;
+  const roleLabel = readonly ? "超管 · 只读" : state.me?.role_label;
+  $("#identity").textContent = state.me ? [state.me.display_name || state.me.username, roleLabel].filter(Boolean).join(" · ") : "";
+  $("#readonly-note").hidden = !readonly;
+  $("#tool-links").hidden = !state.me || readonly;
   $("#logout").hidden = !state.me;
   $("#login-panel").hidden = !!state.me;
   $("#workspace").hidden = !state.me;
